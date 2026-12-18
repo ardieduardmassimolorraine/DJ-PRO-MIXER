@@ -1,6 +1,7 @@
 package com.ardi.djbasic
 
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.audiofx.Equalizer
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
@@ -150,6 +151,11 @@ class Deck(context: Context) {
         if (band !in 0..2) return
         eq[band] = v.coerceIn(0f, 1f)
         applyEq()
+    }
+
+    /** Pick where this deck's sound goes (phone speaker, USB audio, headphones). null = automatic. */
+    fun setOutputDevice(device: AudioDeviceInfo?) {
+        player.setPreferredAudioDevice(device)
     }
 
     fun release() {

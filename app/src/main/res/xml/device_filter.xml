@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Any USB MIDI interface, plus Pioneer / Pioneer DJ vendor ids -->
+    <usb-device class="1" subclass="3" />
+    <usb-device vendor-id="2276" />
+    <usb-device vendor-id="11123" />
+</resources>

@@ -111,9 +111,35 @@ class MidiController(
         publishState()
     }
 
+    fun hasDevices(): Boolean = opened.isNotEmpty()
+
+    /** Everything Android's MIDI service reports, for the INFO screen. */
+    @Suppress("DEPRECATION")
+    fun describe(): String {
+        val m = manager ?: return "  this phone has no MIDI service\n"
+        val all = m.devices
+        if (all.isEmpty()) return "  none - Android exposes no MIDI device\n"
+        val sb = StringBuilder()
+        for (info in all) {
+            val name = info.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "MIDI device"
+            val type = when (info.type) {
+                MidiDeviceInfo.TYPE_USB -> "USB"
+                MidiDeviceInfo.TYPE_BLUETOOTH -> "Bluetooth"
+                else -> "virtual"
+            }
+            sb.append(
+                String.format(
+                    "  %s (%s)  sends=%d receives=%d  opened=%s\n",
+                    name, type, info.outputPortCount, info.inputPortCount, opened.containsKey(info.id),
+                ),
+            )
+        }
+        return sb.toString()
+    }
+
     private fun publishState() {
         if (opened.isEmpty()) {
-            onState("No MIDI controller - plug the DDJ-SB3 in with a USB-C OTG cable")
+            onState("MIDI: no device")
         } else {
             onState("MIDI: " + opened.values.joinToString { it.name })
         }

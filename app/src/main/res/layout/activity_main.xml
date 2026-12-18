@@ -9,7 +9,7 @@
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="22dp"
+        android:layout_height="30dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="6dp"
@@ -34,6 +34,24 @@
             android:gravity="end"
             android:singleLine="true"
             android:textColor="@color/dim"
+            android:textSize="10sp" />
+
+        <Button
+            android:id="@+id/btnOut"
+            style="@style/DJButton"
+            android:layout_width="56dp"
+            android:layout_height="26dp"
+            android:layout_marginStart="8dp"
+            android:text="OUT"
+            android:textSize="10sp" />
+
+        <Button
+            android:id="@+id/btnInfo"
+            style="@style/DJButton"
+            android:layout_width="56dp"
+            android:layout_height="26dp"
+            android:layout_marginStart="6dp"
+            android:text="INFO"
             android:textSize="10sp" />
     </LinearLayout>
 
