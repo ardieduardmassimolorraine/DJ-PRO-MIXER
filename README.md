@@ -1,4 +1,4 @@
-# DJ Basic
+# DJ PRO MIXER
 
 Two-deck Android DJ app with Pioneer DDJ-SB3 support over USB MIDI.
 

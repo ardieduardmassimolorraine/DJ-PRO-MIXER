@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -27,3 +30,13 @@ jobs:
         with:
           name: DJ-Basic-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK as a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk DJ-PRO-MIXER.apk
+          gh release create "build-${{ github.run_number }}" DJ-PRO-MIXER.apk \
+            --title "DJ PRO MIXER build ${{ github.run_number }}" \
+            --notes "Debug APK built from ${{ github.sha }}" \
+            --latest
