@@ -6,6 +6,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
+import android.view.View
 import android.widget.Button
 import android.widget.Toast
 import com.ardi.djbasic.databinding.ViewDeckBinding
@@ -26,6 +27,7 @@ class DeckController(
     private val strip: ViewStripBinding,
     private val sampler: Sampler,
     private val accent: Int,
+    private val letter: String,
     private val onLoadRequested: () -> Unit,
 ) {
     private val ranges = floatArrayOf(8f, 16f, 50f)
@@ -79,11 +81,7 @@ class DeckController(
         ui.tempo.detentCenter = true
         ui.tempo.value = 0.5f
         ui.tempo.onChange = { v -> setTempoFader(v, false, true) }
-        ui.btnRange.setOnClickListener {
-            rangeIndex = (rangeIndex + 1) % ranges.size
-            updateRangeLabel()
-            setTempoFader(tempoFader, false, true)
-        }
+        ui.btnRange.setOnClickListener { cycleRange() }
         ui.btnKeylock.setOnClickListener { deck.keylock = !deck.keylock }
 
         // transport
@@ -108,17 +106,12 @@ class DeckController(
         // loops
         ui.btnLoopIn.setOnClickListener { deck.loopIn() }
         ui.btnLoopOut.setOnClickListener { deck.loopOut() }
-        ui.btnLoop.setOnClickListener { if (deck.loopActive) deck.exitLoop() else deck.reloop() }
+        ui.btnLoop.setOnClickListener { deck.toggleLoop() }
         ui.btnHalf.setOnClickListener { deck.halveLoop() }
         ui.btnDouble.setOnClickListener { deck.doubleLoop() }
 
         // pad modes and pads
-        modes.forEachIndexed { i, b ->
-            b.setOnClickListener {
-                padMode = i
-                shownPadsKey = -1L
-            }
-        }
+        modes.forEachIndexed { i, b -> b.setOnClickListener { setPadMode(i) } }
         pads.forEachIndexed { i, b ->
             b.setOnTouchListener { _, e ->
                 when (e.actionMasked) {
@@ -129,8 +122,58 @@ class DeckController(
             }
         }
 
+        ui.platter.deck = deck
+        ui.platter.accent = accent
+        ui.platter.label = letter
+
         updateRangeLabel()
         setTempoFader(0.5f, true, true)
+    }
+
+    fun setDiscs(on: Boolean) {
+        ui.platter.visibility = if (on) View.VISIBLE else View.GONE
+        ui.padRows.visibility = if (on) View.GONE else View.VISIBLE
+    }
+
+    private fun cycleRange() {
+        rangeIndex = (rangeIndex + 1) % ranges.size
+        updateRangeLabel()
+        setTempoFader(tempoFader, false, true)
+    }
+
+    private fun setPadMode(i: Int) {
+        padMode = i
+        shownPadsKey = -1L
+    }
+
+    /** Make every control of this deck learnable by MIDI. [p] is the id prefix, [name] the label. */
+    fun register(l: MidiLearn, p: String, name: String) {
+        l.addButton("$p.play", "$name PLAY", ui.btnPlay) { if (it) deck.togglePlay() }
+        l.addButton("$p.cue", "$name CUE", ui.btnCue) { if (it) deck.cuePressed() else deck.cueReleased() }
+        l.addButton("$p.sync", "$name SYNC", ui.btnSync) { if (it) syncPressed() }
+        l.addButton("$p.load", "$name LOAD", ui.btnLoad) { if (it) onLoadRequested() }
+        l.addButton("$p.loopin", "$name LOOP IN", ui.btnLoopIn) { if (it) deck.loopIn() }
+        l.addButton("$p.loopout", "$name LOOP OUT", ui.btnLoopOut) { if (it) deck.loopOut() }
+        l.addButton("$p.loop", "$name LOOP", ui.btnLoop) { if (it) deck.toggleLoop() }
+        l.addButton("$p.half", "$name LOOP 1/2", ui.btnHalf) { if (it) deck.halveLoop() }
+        l.addButton("$p.double", "$name LOOP x2", ui.btnDouble) { if (it) deck.doubleLoop() }
+        l.addButton("$p.key", "$name KEY LOCK", ui.btnKeylock) { if (it) deck.keylock = !deck.keylock }
+        l.addButton("$p.range", "$name TEMPO RANGE", ui.btnRange) { if (it) cycleRange() }
+        val modeNames = arrayOf("CUES", "LOOPS", "JUMP", "SAMPLER")
+        modes.forEachIndexed { i, b ->
+            l.addButton("$p.mode$i", "$name PADS: ${modeNames[i]}", b) { if (it) setPadMode(i) }
+        }
+        pads.forEachIndexed { i, b ->
+            l.addButton("$p.pad$i", "$name PAD ${i + 1}", b) { down -> padEvent(i, down) }
+        }
+        l.addValue("$p.vol", "$name CHANNEL FADER", strip.fader) { setVolume(it, true) }
+        l.addValue("$p.tempo", "$name TEMPO FADER", ui.tempo) { setTempoFader(1f - it, true, true) }
+        l.addValue("$p.trim", "$name TRIM", strip.knobTrim) { setTrim(it, true) }
+        l.addValue("$p.hi", "$name EQ HIGH", strip.knobHigh) { setEq(2, it, true) }
+        l.addValue("$p.mid", "$name EQ MID", strip.knobMid) { setEq(1, it, true) }
+        l.addValue("$p.low", "$name EQ LOW", strip.knobLow) { setEq(0, it, true) }
+        l.addValue("$p.filter", "$name FILTER", strip.knobFilter) { setFilter(it, true) }
+        l.addValue("$p.rev", "$name REVERB", strip.knobRev) { setReverb(it, true) }
     }
 
     // ---- public controls (touch, MIDI) ----------------------------------------------------
@@ -243,6 +286,7 @@ class DeckController(
 
     fun refresh(wave: WaveformView) {
         wave.invalidate()
+        if (ui.platter.visibility == View.VISIBLE) ui.platter.invalidate()
 
         if (deck.trackName != shownTrack) {
             shownTrack = deck.trackName

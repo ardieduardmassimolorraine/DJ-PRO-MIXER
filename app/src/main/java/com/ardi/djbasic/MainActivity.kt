@@ -13,15 +13,24 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.Choreographer
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import com.ardi.djbasic.databinding.ActivityMainBinding
+import com.ardi.djbasic.audio.FxBank
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
 
@@ -32,6 +41,12 @@ class MainActivity : ComponentActivity() {
     private lateinit var sampler: Sampler
     private lateinit var midi: MidiController
     private lateinit var usbHost: UsbMidiHost
+    private lateinit var fxController: FxController
+    private lateinit var learn: MidiLearn
+    private val monitor = Monitor()
+    private val bank = FxBank()
+    private var crossValue = 0.5f
+    private var learnTouchBlocked = false
 
     private var pendingDeck = 0
     private var midiState = ""
@@ -121,30 +136,35 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        Prefs.init(this)
+        applyKeepScreenOn()
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        decks = listOf(Deck(this), Deck(this))
+        monitor.hpMix = Prefs.hpMix
+        monitor.hpVol = Prefs.hpVol
+        learn = MidiLearn()
+        decks = listOf(Deck(this, monitor, 0, bank), Deck(this, monitor, 1, bank))
         decks.forEach { d -> d.onError = { msg -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } }
         sampler = Sampler()
 
         val colorA = getColor(R.color.deck_a)
         val colorB = getColor(R.color.deck_b)
         controllers = listOf(
-            DeckController(decks[0], { decks[1] }, binding.deckA, binding.stripA, sampler, colorA) { requestLoad(0) },
-            DeckController(decks[1], { decks[0] }, binding.deckB, binding.stripB, sampler, colorB) { requestLoad(1) },
+            DeckController(decks[0], { decks[1] }, binding.deckA, binding.stripA, sampler, colorA, "A") { requestLoad(0) },
+            DeckController(decks[1], { decks[0] }, binding.deckB, binding.stripB, sampler, colorB, "B") { requestLoad(1) },
         )
         binding.waveA.deck = decks[0]
         binding.waveA.accent = colorA
         binding.waveB.deck = decks[1]
         binding.waveB.accent = colorB
 
-        binding.crossfader.vertical = false
-        binding.crossfader.accent = Color.WHITE
-        binding.crossfader.detentCenter = true
-        binding.crossfader.value = 0.5f
-        binding.crossfader.onChange = { v -> setCrossfader(v, false) }
+        val xf = binding.bottom.crossfader
+        xf.vertical = false
+        xf.accent = Color.WHITE
+        xf.detentCenter = true
+        xf.value = 0.5f
+        xf.onChange = { v -> setCrossfader(v, false) }
         setCrossfader(0.5f, false)
 
         binding.knobMaster.detent = false
@@ -168,8 +188,22 @@ class MainActivity : ComponentActivity() {
         )
 
         binding.btnLib.setOnClickListener { library.show() }
-        binding.btnOut.setOnClickListener { chooseOutput() }
-        binding.btnInfo.setOnClickListener { showInfo() }
+        binding.btnMenu.setOnClickListener { showMenu() }
+        binding.learnDone.setOnClickListener { stopLearn() }
+
+        fxController = FxController(binding.bottom, bank, monitor, decks, sampler)
+        controllers[0].register(learn, "A", "DECK A")
+        controllers[1].register(learn, "B", "DECK B")
+        fxController.register(learn)
+        learn.addValue("master", "MASTER LEVEL", binding.knobMaster) {
+            binding.knobMaster.value = it
+            setMaster(it)
+        }
+        learn.addValue("xfader", "CROSSFADER", binding.bottom.crossfader) { setCrossfader(it, true) }
+        learn.onStatus = { binding.learnText.text = it }
+
+        applyDiscs()
+        applyZoom()
 
         midi = MidiController(
             context = this,
@@ -198,12 +232,13 @@ class MainActivity : ComponentActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (library.isVisible) library.hide() else super.onBackPressed()
+        if (learn.learning) stopLearn() else if (library.isVisible) library.hide() else super.onBackPressed()
     }
 
     private fun onMidi(status: Int, d1: Int, d2: Int) {
         messageCount++
         lastMidi = String.format(Locale.US, "%02X %02X %02X", status, d1, d2)
+        if (learn.handle(status, d1, d2)) return
         mapper.onMessage(status, d1, d2)
     }
 
@@ -217,11 +252,30 @@ class MainActivity : ComponentActivity() {
         pendingDeck = deck
     }
 
-    /** Crossfader: 0 = all A, 1 = all B. Both decks at full volume in the middle. */
+    /** Crossfader: 0 = all A, 1 = all B. The curve is a setting. */
     private fun setCrossfader(v: Float, updateView: Boolean) {
-        if (updateView) binding.crossfader.value = v
-        decks[0].crossGain = min(1f, (1f - v) * 2f)
-        decks[1].crossGain = min(1f, v * 2f)
+        crossValue = v
+        if (updateView) binding.bottom.crossfader.value = v
+        val a: Float
+        val b: Float
+        when (Prefs.curve) {
+            1 -> {
+                a = cos(v * PI / 2.0).toFloat()
+                b = sin(v * PI / 2.0).toFloat()
+            }
+
+            2 -> {
+                a = min(1f, (1f - v) / 0.03f)
+                b = min(1f, v / 0.03f)
+            }
+
+            else -> {
+                a = min(1f, (1f - v) * 2f)
+                b = min(1f, v * 2f)
+            }
+        }
+        decks[0].crossGain = a
+        decks[1].crossGain = b
     }
 
     private fun setMaster(v: Float) {
@@ -239,6 +293,130 @@ class MainActivity : ComponentActivity() {
             // fall back to the URI
         }
         return (name ?: uri.lastPathSegment ?: "Track").substringBeforeLast('.')
+    }
+
+    // ---- menu, learn, settings ------------------------------------------------------------
+
+    private fun applyKeepScreenOn() {
+        if (Prefs.keepScreenOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun applyDiscs() {
+        controllers.forEach { it.setDiscs(Prefs.discs) }
+    }
+
+    private fun applyZoom() {
+        binding.waveA.windowMs = Prefs.zoomMs
+        binding.waveB.windowMs = Prefs.zoomMs
+    }
+
+    private fun startLearn() {
+        learn.start()
+        binding.learnBar.visibility = View.VISIBLE
+    }
+
+    private fun stopLearn() {
+        learn.stop()
+        binding.learnBar.visibility = View.GONE
+        Toast.makeText(this, "MIDI learn saved (" + learn.bindingCount + " controls)", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun inside(v: View, x: Float, y: Float): Boolean {
+        val loc = IntArray(2)
+        v.getLocationOnScreen(loc)
+        return x >= loc[0] && x <= loc[0] + v.width && y >= loc[1] && y <= loc[1] + v.height
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (learn.learning) {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                if (inside(binding.learnBar, ev.rawX, ev.rawY)) {
+                    learnTouchBlocked = false
+                } else {
+                    learnTouchBlocked = true
+                    learn.select(learn.hit(ev.rawX.toInt(), ev.rawY.toInt()))
+                }
+            }
+            if (learnTouchBlocked) return true
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun showMenu() {
+        val d = resources.displayMetrics.density
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding((18 * d).toInt(), (8 * d).toInt(), (18 * d).toInt(), (8 * d).toInt())
+        var dlg: AlertDialog? = null
+
+        fun switchRow(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+            val sw = Switch(this)
+            sw.text = label
+            sw.isChecked = checked
+            sw.textSize = 13f
+            sw.setPadding(0, (8 * d).toInt(), 0, (8 * d).toInt())
+            sw.setOnCheckedChangeListener { _, c -> change(c) }
+            col.addView(sw)
+        }
+
+        fun buttonRow(label: String, click: (Button) -> Unit) {
+            val b = Button(this)
+            b.text = label
+            b.isAllCaps = false
+            b.setOnClickListener { click(b) }
+            col.addView(b)
+        }
+
+        switchRow("Discs: show vinyl platters instead of pads", Prefs.discs) {
+            Prefs.discs = it
+            applyDiscs()
+        }
+        switchRow("Quantize: snap cues and loops to the beat", Prefs.quantize) { Prefs.quantize = it }
+        switchRow("Keep screen on", Prefs.keepScreenOn) {
+            Prefs.keepScreenOn = it
+            applyKeepScreenOn()
+        }
+        val zoomNames = arrayOf("4 s", "7 s", "12 s")
+        buttonRow("Waveform zoom: " + zoomNames[Prefs.zoom]) { b ->
+            Prefs.zoom = (Prefs.zoom + 1) % 3
+            applyZoom()
+            b.text = "Waveform zoom: " + zoomNames[Prefs.zoom]
+        }
+        val curveNames = arrayOf("smooth", "equal power", "sharp cut (scratch)")
+        buttonRow("Crossfader curve: " + curveNames[Prefs.curve]) { b ->
+            Prefs.curve = (Prefs.curve + 1) % 3
+            setCrossfader(crossValue, false)
+            b.text = "Crossfader curve: " + curveNames[Prefs.curve]
+        }
+        buttonRow("Sound output...") {
+            dlg?.dismiss()
+            chooseOutput()
+        }
+        buttonRow("MIDI learn: map any control to your controller") {
+            dlg?.dismiss()
+            startLearn()
+        }
+        buttonRow("Reset learned MIDI (" + learn.bindingCount + ")") { b ->
+            learn.clearAll()
+            b.text = "Reset learned MIDI (0)"
+        }
+        buttonRow("Connection info") {
+            dlg?.dismiss()
+            showInfo()
+        }
+
+        val sv = ScrollView(this)
+        sv.addView(col)
+        dlg = AlertDialog.Builder(this)
+            .setTitle("Menu")
+            .setView(sv)
+            .setPositiveButton("Close", null)
+            .create()
+        dlg?.show()
     }
 
     // ---- sound output -------------------------------------------------------------------

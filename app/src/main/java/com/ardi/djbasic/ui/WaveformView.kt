@@ -27,7 +27,7 @@ class WaveformView @JvmOverloads constructor(
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = v * density
 
-    private val windowMs = 7000f
+    var windowMs = 7000f
     private val bg = Paint().apply { color = Color.parseColor("#10131B") }
     private val wave = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 2f }
     private val bass = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 2f }

@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#0B0D12</color>
-    <color name="panel">#141821</color>
+    <color name="bg">#0A0C11</color>
+    <color name="panel">#131722</color>
+    <color name="panel_edge">#222A3B</color>
     <color name="text">#EAF0FF</color>
     <color name="dim">#7C879C</color>
     <color name="deck_a">#20D9FF</color>
     <color name="deck_b">#FF4FD8</color>
+    <color name="fx">#FFB84D</color>
+    <color name="hp">#3CE08A</color>
 </resources>

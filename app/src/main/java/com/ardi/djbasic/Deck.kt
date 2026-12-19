@@ -5,6 +5,7 @@ import android.media.AudioDeviceInfo
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -19,13 +20,16 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.ardi.djbasic.audio.Analyzer
 import com.ardi.djbasic.audio.DjFxProcessor
+import com.ardi.djbasic.audio.FxBank
 import com.ardi.djbasic.audio.TrackInfo
 import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToLong
 
 /** One DJ deck: ExoPlayer plus the DSP chain, tempo/sync, loops and hot cues. */
-class Deck(context: Context) {
+class Deck(context: Context, private val monitor: Monitor, private val index: Int, bank: FxBank) {
 
     private val app = context.applicationContext
     val fx = DjFxProcessor()
@@ -36,6 +40,7 @@ class Deck(context: Context) {
 
     var uri: Uri? = null
         private set
+    @Volatile
     var info: TrackInfo? = null
         private set
     var analyzing = false
@@ -46,6 +51,7 @@ class Deck(context: Context) {
         private set
     var cuePointMs = 0L
         private set
+    @Volatile
     var tempoPercent = 0f
         private set
 
@@ -146,6 +152,9 @@ class Deck(context: Context) {
     }
 
     init {
+        fx.bank = bank
+        fx.deckBit = 1 shl index
+        fx.bpmSource = { effectiveBpm }
         applyVolume()
         applyTempo()
     }
@@ -223,7 +232,7 @@ class Deck(context: Context) {
     // ---- hot cues -------------------------------------------------------------------------
 
     fun setCue(i: Int) {
-        if (hasTrack && i in 0..7) cues[i] = positionMs
+        if (hasTrack && i in 0..7) cues[i] = snap(positionMs)
     }
 
     fun clearCue(i: Int) {
@@ -236,21 +245,59 @@ class Deck(context: Context) {
 
     // ---- loops ----------------------------------------------------------------------------
 
+    private var lastLoopJump = 0L
+
+    /**
+     * Loop wrap, belt and braces: ExoPlayer's timed message is exact when it fires, and a 6 ms poll
+     * catches the cases where it cannot (for example OUT pressed at a point the player has already
+     * passed, which is how a manual loop is made).
+     */
+    private val loopPoll = object : Runnable {
+        override fun run() {
+            if (!loopActive || loopEndMs <= loopStartMs) return
+            if (player.playWhenReady) {
+                val p = player.currentPosition
+                if (p >= loopEndMs - 2L && p <= loopEndMs + 150L) loopJump()
+            }
+            handler.postDelayed(this, 6L)
+        }
+    }
+
+    private fun loopJump() {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastLoopJump < 40L) return
+        lastLoopJump = now
+        player.seekTo(loopStartMs)
+    }
+
     private fun armLoop() {
         loopMessage?.cancel()
         loopMessage = null
+        handler.removeCallbacks(loopPoll)
         if (!loopActive || loopEndMs <= loopStartMs) return
-        val start = loopStartMs
-        loopMessage = player.createMessage { _, _ -> player.seekTo(start) }
+        loopMessage = player.createMessage { _, _ -> loopJump() }
             .setLooper(Looper.getMainLooper())
             .setPosition(loopEndMs)
             .setDeleteAfterDelivery(false)
             .send()
+        handler.post(loopPoll)
     }
+
+    /** Snap a position to the nearest beat when quantize is on and the BPM is known. */
+    private fun snap(ms: Long): Long {
+        if (!Prefs.quantize) return ms
+        val i = info ?: return ms
+        val bm = beatMs
+        if (bm <= 0.0) return ms
+        val k = Math.round((ms - i.firstBeatMs) / bm)
+        return max(0L, (i.firstBeatMs + k * bm).roundToLong())
+    }
+
+    val hasLoop: Boolean get() = loopStartMs >= 0L && loopEndMs > loopStartMs
 
     fun loopIn() {
         if (!hasTrack) return
-        loopStartMs = positionMs
+        loopStartMs = snap(positionMs)
         loopEndMs = -1L
         loopActive = false
         armLoop()
@@ -258,7 +305,7 @@ class Deck(context: Context) {
 
     fun loopOut() {
         if (!hasTrack || loopStartMs < 0L) return
-        val end = positionMs
+        val end = snap(positionMs)
         if (end <= loopStartMs + 30L) return
         loopEndMs = end
         loopActive = true
@@ -271,10 +318,20 @@ class Deck(context: Context) {
     }
 
     fun reloop() {
-        if (loopStartMs >= 0L && loopEndMs > loopStartMs) {
+        if (hasLoop) {
             loopActive = true
             armLoop()
-            if (positionMs > loopEndMs) seekTo(loopStartMs)
+            if (positionMs > loopEndMs - 2L) seekTo(loopStartMs)
+        }
+    }
+
+    /** LOOP button: leave the loop, or re-enter the last one, or start a fresh 4-beat loop. */
+    fun toggleLoop() {
+        if (!hasTrack) return
+        when {
+            loopActive -> exitLoop()
+            hasLoop -> reloop()
+            else -> autoLoop(4.0)
         }
     }
 
@@ -294,7 +351,7 @@ class Deck(context: Context) {
             start = pos
             end = pos + len
         }
-        loopStartMs = start.roundToLong()
+        loopStartMs = max(0L, start.roundToLong())
         loopEndMs = end.roundToLong()
         loopActive = true
         armLoop()
@@ -306,14 +363,15 @@ class Deck(context: Context) {
     }
 
     fun halveLoop() {
-        if (loopEndMs > loopStartMs) {
-            loopEndMs = loopStartMs + (loopEndMs - loopStartMs) / 2
+        if (hasLoop) {
+            loopEndMs = loopStartMs + max(20L, (loopEndMs - loopStartMs) / 2)
             armLoop()
+            if (loopActive && positionMs > loopEndMs) seekTo(loopStartMs)
         }
     }
 
     fun doubleLoop() {
-        if (loopEndMs > loopStartMs) {
+        if (hasLoop) {
             loopEndMs = loopStartMs + (loopEndMs - loopStartMs) * 2
             armLoop()
         }
@@ -384,8 +442,30 @@ class Deck(context: Context) {
         player.release()
     }
 
+    /** Re-read the channel, master and headphone state and push it to the audio chain. */
+    fun refreshGains() = applyVolume()
+
     private fun applyVolume() {
-        player.volume = (channel * channel * crossGain * master).coerceIn(0f, 1f)
+        val mg = (channel * channel * crossGain * master).coerceIn(0f, 1f)
+        val m = monitor
+        val cueOn = m.cue[index]
+        if (m.split) {
+            // left ear = cue (mono), right ear = master (mono)
+            fx.mono = true
+            fx.gainL = if (cueOn) m.hpVol else 0f
+            fx.gainR = mg
+        } else {
+            fx.mono = false
+            val g = if (!m.anyCue()) {
+                mg
+            } else {
+                val mixM = min(1f, m.hpMix * 2f)
+                val mixC = min(1f, (1f - m.hpMix) * 2f)
+                mg * mixM + (if (cueOn) m.hpVol * mixC else 0f)
+            }
+            fx.gainL = g
+            fx.gainR = g
+        }
     }
 
     private fun applyTempo() {

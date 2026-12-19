@@ -22,7 +22,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:letterSpacing="0.15"
+                android:letterSpacing="0.18"
                 android:text="DJ PRO MIXER"
                 android:textColor="@color/text"
                 android:textSize="11sp"
@@ -57,26 +57,18 @@
             <Button
                 android:id="@+id/btnLib"
                 style="@style/DJSmall"
-                android:layout_width="58dp"
+                android:layout_width="62dp"
                 android:layout_height="26dp"
                 android:layout_marginStart="8dp"
                 android:text="LIBRARY" />
 
             <Button
-                android:id="@+id/btnOut"
+                android:id="@+id/btnMenu"
                 style="@style/DJSmall"
-                android:layout_width="44dp"
+                android:layout_width="52dp"
                 android:layout_height="26dp"
                 android:layout_marginStart="4dp"
-                android:text="OUT" />
-
-            <Button
-                android:id="@+id/btnInfo"
-                style="@style/DJSmall"
-                android:layout_width="44dp"
-                android:layout_height="26dp"
-                android:layout_marginStart="4dp"
-                android:text="INFO" />
+                android:text="MENU" />
         </LinearLayout>
 
         <LinearLayout
@@ -138,39 +130,12 @@
                 android:layout_weight="1" />
         </LinearLayout>
 
-        <LinearLayout
+        <include
+            android:id="@+id/bottom"
+            layout="@layout/view_bottom"
             android:layout_width="match_parent"
-            android:layout_height="40dp"
-            android:layout_marginTop="3dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="A"
-                android:textColor="@color/deck_a"
-                android:textSize="15sp"
-                android:textStyle="bold" />
-
-            <com.ardi.djbasic.ui.FaderView
-                android:id="@+id/crossfader"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="10dp"
-                android:layout_marginEnd="10dp"
-                android:layout_weight="1" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="B"
-                android:textColor="@color/deck_b"
-                android:textSize="15sp"
-                android:textStyle="bold" />
-        </LinearLayout>
+            android:layout_height="66dp"
+            android:layout_marginTop="3dp" />
     </LinearLayout>
 
     <include
@@ -179,5 +144,36 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/learnBar"
+        android:layout_width="match_parent"
+        android:layout_height="34dp"
+        android:layout_gravity="top"
+        android:background="#E0B8860B"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="8dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/learnText"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:singleLine="true"
+            android:text="MIDI LEARN"
+            android:textColor="#0A0C11"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/learnDone"
+            style="@style/DJSmall"
+            android:layout_width="64dp"
+            android:layout_height="26dp"
+            android:text="DONE" />
+    </LinearLayout>
 
 </FrameLayout>

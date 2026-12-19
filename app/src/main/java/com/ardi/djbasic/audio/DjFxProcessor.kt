@@ -11,8 +11,9 @@ import kotlin.math.tanh
 
 /**
  * Per-deck DSP that runs inside ExoPlayer's audio pipeline:
- * trim gain, 3-band EQ, DJ filter (low-pass left of centre, high-pass right) and reverb.
- * All knob values are 0..1 with 0.5 as the neutral centre (reverb: 0 = dry).
+ * trim gain, 3-band EQ, DJ filter, three Beat FX slots, reverb, then the output stage that applies
+ * channel volume and headphone cue / split routing. Knob values are 0..1 with 0.5 as the neutral
+ * centre (reverb: 0 = dry). The output is always stereo.
  */
 class DjFxProcessor : BaseAudioProcessor() {
 
@@ -34,6 +35,27 @@ class DjFxProcessor : BaseAudioProcessor() {
     @Volatile
     var reverb = 0f
 
+    /** Output gain for the left / right ear. In [mono] mode the mono sum is scaled by these. */
+    @Volatile
+    var gainL = 0f
+
+    @Volatile
+    var gainR = 0f
+
+    /** Split cue: send the mono sum, left = cue, right = master. */
+    @Volatile
+    var mono = false
+
+    @Volatile
+    var bank: FxBank? = null
+
+    @Volatile
+    var deckBit = 1
+
+    /** Returns the deck's current BPM (tempo included), or 0 if unknown. */
+    @Volatile
+    var bpmSource: (() -> Float)? = null
+
     /** Peak of the last processed buffer, 0..1. */
     @Volatile
     var level = 0f
@@ -54,15 +76,34 @@ class DjFxProcessor : BaseAudioProcessor() {
     private var eqActive = false
     private var filterActive = false
 
+    private var curL = 0f
+    private var curR = 0f
+    private var fadeLeft = 0
+
+    private val slots = arrayOfNulls<BeatEffect>(FxBank.SLOTS)
+    private val slotId = IntArray(FxBank.SLOTS) { -1 }
+    private val wasOn = BooleanArray(FxBank.SLOTS)
+    private val isOn = BooleanArray(FxBank.SLOTS)
+    private val tail = IntArray(FxBank.SLOTS)
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.channelCount !in 1..2) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
-        return inputAudioFormat
+        return AudioProcessor.AudioFormat(inputAudioFormat.sampleRate, 2, C.ENCODING_PCM_16BIT)
     }
 
     override fun onFlush() {
-        rate = inputAudioFormat.sampleRate.toDouble()
+        val newRate = inputAudioFormat.sampleRate.toDouble()
+        if (newRate != rate) {
+            for (i in slots.indices) {
+                slots[i] = null
+                slotId[i] = -1
+                wasOn[i] = false
+                tail[i] = 0
+            }
+        }
+        rate = newRate
         channels = inputAudioFormat.channelCount
         lowF.reset()
         midF.reset()
@@ -74,10 +115,18 @@ class DjFxProcessor : BaseAudioProcessor() {
         cFilter = Float.NaN
         val r = reverbUnit
         if (r == null || r.rate != rate) reverbUnit = Reverb(rate) else r.clear()
+        // short fade-in so seeks and loop jumps do not click
+        fadeLeft = FADE_FRAMES
     }
 
     override fun onReset() {
         reverbUnit = null
+        for (i in slots.indices) {
+            slots[i] = null
+            slotId[i] = -1
+            wasOn[i] = false
+            tail[i] = 0
+        }
     }
 
     private fun eqDb(v: Float): Float = when {
@@ -122,6 +171,39 @@ class DjFxProcessor : BaseAudioProcessor() {
         }
     }
 
+    /** Create / start / stop the Beat FX slots for this buffer. */
+    private fun prepareSlots(bk: FxBank) {
+        val bpm = bpmSource?.invoke() ?: 0f
+        val beatMs = 60000.0 / (if (bpm > 40f) bpm.toDouble() else 120.0)
+        val idx = bk.beatIndex.coerceIn(0, FxBank.BEAT_VALUES.size - 1)
+        val period = beatMs * FxBank.BEAT_VALUES[idx]
+        val assigned = (bk.assignMask and deckBit) != 0
+        val mask = bk.onMask
+        for (s in 0 until FxBank.SLOTS) {
+            val want = bk.effect[s]
+            var e = slots[s]
+            if (e == null || slotId[s] != want) {
+                e = FxBank.create(want, rate)
+                slots[s] = e
+                slotId[s] = want
+                wasOn[s] = false
+                tail[s] = 0
+            }
+            val on = assigned && ((mask shr s) and 1) == 1
+            if (on && !wasOn[s]) {
+                e.start()
+                tail[s] = 0
+            }
+            if (!on && wasOn[s]) {
+                e.stop()
+                tail[s] = if (e.hasTail) (rate * 3.5).toInt() else 0
+            }
+            wasOn[s] = on
+            isOn[s] = on
+            e.setParams(bk.level, period)
+        }
+    }
+
     private fun softClip(x: Float): Float {
         val a = abs(x)
         if (a <= 0.95f) return x
@@ -132,24 +214,40 @@ class DjFxProcessor : BaseAudioProcessor() {
     override fun queueInput(inputBuffer: ByteBuffer) {
         val pos = inputBuffer.position()
         val limit = inputBuffer.limit()
-        val size = limit - pos
-        if (size <= 0) return
-        val out = replaceOutputBuffer(size)
+        val ch = channels
+        val frameBytes = 2 * ch
+        val frames = (limit - pos) / frameBytes
+        if (frames <= 0) {
+            inputBuffer.position(limit)
+            return
+        }
+        val out = replaceOutputBuffer(frames * 4)
         updateCoefficients()
 
-        val ch = channels
         val gain = 10.0.pow(gainDb / 20.0).toFloat()
         val rv = reverb
         val reverbOn = rv > 0.01f
         val unit = reverbUnit
         val eqOn = eqActive
         val filterOn = filterActive
+        val bk = bank
+        if (bk != null) prepareSlots(bk) else java.util.Arrays.fill(isOn, false)
+
+        val tgtL = gainL
+        val tgtR = gainR
+        val stepL = (tgtL - curL) / frames
+        val stepR = (tgtR - curR) / frames
+        var cl = curL
+        var cr = curR
+        val mon = mono
+        var fade = fadeLeft
         var peak = 0f
         var p = pos
 
-        while (p + 2 * ch <= limit) {
+        for (i in 0 until frames) {
             var l = inputBuffer.getShort(p) / 32768f
             var r = if (ch == 2) inputBuffer.getShort(p + 2) / 32768f else l
+            p += frameBytes
             l *= gain
             r *= gain
             if (eqOn) {
@@ -159,6 +257,23 @@ class DjFxProcessor : BaseAudioProcessor() {
             if (filterOn) {
                 l = filt.process(l, 0)
                 r = filt.process(r, 1)
+            }
+            for (s in 0 until FxBank.SLOTS) {
+                val e = slots[s] ?: continue
+                if (isOn[s]) {
+                    e.inGain = 1f
+                    e.tick(l, r)
+                    l = e.outL
+                    r = e.outR
+                } else if (tail[s] > 0) {
+                    tail[s] = tail[s] - 1
+                    e.inGain = 0f
+                    e.tick(l, r)
+                    l = e.outL
+                    r = e.outR
+                } else if (e.needsHistory) {
+                    e.idle(l, r)
+                }
             }
             if (reverbOn && unit != null) {
                 unit.process(l, r)
@@ -171,87 +286,37 @@ class DjFxProcessor : BaseAudioProcessor() {
             val ar = abs(r)
             if (al > peak) peak = al
             if (ar > peak) peak = ar
-            out.putShort((l * 32767f).toInt().toShort())
-            if (ch == 2) out.putShort((r * 32767f).toInt().toShort())
-            p += 2 * ch
+
+            if (fade > 0) {
+                val f = 1f - fade.toFloat() / FADE_FRAMES
+                l *= f
+                r *= f
+                fade--
+            }
+            cl += stepL
+            cr += stepR
+            val oL: Float
+            val oR: Float
+            if (mon) {
+                val m = (l + r) * 0.5f
+                oL = m * cl
+                oR = m * cr
+            } else {
+                oL = l * cl
+                oR = r * cr
+            }
+            out.putShort((oL * 32767f).toInt().coerceIn(-32768, 32767).toShort())
+            out.putShort((oR * 32767f).toInt().coerceIn(-32768, 32767).toShort())
         }
+        curL = tgtL
+        curR = tgtR
+        fadeLeft = fade
         inputBuffer.position(limit)
         out.flip()
         level = min(1f, peak)
     }
 
-    private class Comb(size: Int) {
-        private val buf = FloatArray(size)
-        private var idx = 0
-        private var store = 0f
-
-        fun process(input: Float, feedback: Float, damp: Float): Float {
-            val o = buf[idx]
-            store = o * (1f - damp) + store * damp
-            buf[idx] = input + store * feedback
-            idx++
-            if (idx >= buf.size) idx = 0
-            return o
-        }
-
-        fun clear() {
-            buf.fill(0f)
-            store = 0f
-            idx = 0
-        }
-    }
-
-    private class Allpass(size: Int) {
-        private val buf = FloatArray(size)
-        private var idx = 0
-
-        fun process(input: Float): Float {
-            val b = buf[idx]
-            val o = -input + b
-            buf[idx] = input + b * 0.5f
-            idx++
-            if (idx >= buf.size) idx = 0
-            return o
-        }
-
-        fun clear() {
-            buf.fill(0f)
-            idx = 0
-        }
-    }
-
-    /** Freeverb-style stereo reverb. */
-    private class Reverb(val rate: Double) {
-        private val scale = rate / 44100.0
-        private val combL = intArrayOf(1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617)
-            .map { Comb((it * scale).toInt().coerceAtLeast(8)) }
-        private val combR = intArrayOf(1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617)
-            .map { Comb(((it + 23) * scale).toInt().coerceAtLeast(8)) }
-        private val apL = intArrayOf(556, 441, 341, 225).map { Allpass((it * scale).toInt().coerceAtLeast(8)) }
-        private val apR = intArrayOf(556, 441, 341, 225).map { Allpass(((it + 23) * scale).toInt().coerceAtLeast(8)) }
-
-        var wetL = 0f
-        var wetR = 0f
-
-        fun process(l: Float, r: Float) {
-            val input = (l + r) * 0.015f
-            var oL = 0f
-            var oR = 0f
-            for (c in combL) oL += c.process(input, 0.84f, 0.2f)
-            for (c in combR) oR += c.process(input, 0.84f, 0.2f)
-            for (a in apL) oL = a.process(oL)
-            for (a in apR) oR = a.process(oR)
-            wetL = oL
-            wetR = oR
-        }
-
-        fun clear() {
-            combL.forEach { it.clear() }
-            combR.forEach { it.clear() }
-            apL.forEach { it.clear() }
-            apR.forEach { it.clear() }
-            wetL = 0f
-            wetR = 0f
-        }
+    companion object {
+        private const val FADE_FRAMES = 384
     }
 }

@@ -17,6 +17,9 @@ class Sampler {
     private val tracks = ArrayList<AudioTrack?>()
     var volume = 0.85f
 
+    /** In split-cue mode the sampler belongs to the master side only (right ear). */
+    var rightOnly = false
+
     init {
         val rnd = Random(7)
         val data = listOf(kick(), snare(rnd), clap(rnd), hat(rnd), siren(), laser(), horn(), rise(rnd))
@@ -47,10 +50,11 @@ class Sampler {
         null
     }
 
+    @Suppress("DEPRECATION")
     fun play(i: Int) {
         val t = tracks.getOrNull(i) ?: return
         try {
-            t.setVolume(volume)
+            if (rightOnly) t.setStereoVolume(0f, volume) else t.setStereoVolume(volume, volume)
             t.stop()
             t.reloadStaticData()
             t.play()
