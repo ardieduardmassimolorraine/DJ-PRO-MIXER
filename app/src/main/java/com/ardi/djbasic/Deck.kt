@@ -2,28 +2,44 @@ package com.ardi.djbasic
 
 import android.content.Context
 import android.media.AudioDeviceInfo
-import android.media.audiofx.Equalizer
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.PlayerMessage
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import com.ardi.djbasic.audio.Analyzer
+import com.ardi.djbasic.audio.DjFxProcessor
+import com.ardi.djbasic.audio.TrackInfo
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.roundToLong
 
-/** One DJ deck: a player plus tempo, channel volume, crossfader gain and a 3-band EQ. */
+/** One DJ deck: ExoPlayer plus the DSP chain, tempo/sync, loops and hot cues. */
 class Deck(context: Context) {
 
+    private val app = context.applicationContext
+    val fx = DjFxProcessor()
     var onError: ((String) -> Unit)? = null
 
-    private val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext).build()
-    private var equalizer: Equalizer? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private val player: ExoPlayer = buildPlayer()
 
-    /** EQ positions 0..1, index 0 = low, 1 = mid, 2 = high. 0.5 = flat. */
-    private val eq = floatArrayOf(0.5f, 0.5f, 0.5f)
-    private var cuePreview = false
-
+    var uri: Uri? = null
+        private set
+    var info: TrackInfo? = null
+        private set
+    var analyzing = false
+        private set
     var hasTrack = false
         private set
     var trackName = ""
@@ -32,6 +48,24 @@ class Deck(context: Context) {
         private set
     var tempoPercent = 0f
         private set
+
+    /** 8 hot cues, -1 = empty. */
+    val cues = LongArray(8) { -1L }
+
+    var loopStartMs = -1L
+        private set
+    var loopEndMs = -1L
+        private set
+    var loopActive = false
+        private set
+    private var loopMessage: PlayerMessage? = null
+
+    private var cuePreview = false
+    private var nudge = 0f
+    private val nudgeReset = Runnable {
+        nudge = 0f
+        applyTempo()
+    }
 
     var keylock = true
         set(value) {
@@ -53,6 +87,13 @@ class Deck(context: Context) {
             applyVolume()
         }
 
+    /** Master level, 0..1. */
+    var master = 0.85f
+        set(value) {
+            field = value.coerceIn(0f, 1f)
+            applyVolume()
+        }
+
     val isPlaying: Boolean get() = player.playWhenReady
 
     val positionMs: Long get() = player.currentPosition.coerceAtLeast(0L)
@@ -60,58 +101,94 @@ class Deck(context: Context) {
     val durationMs: Long
         get() {
             val d = player.duration
-            return if (d == C.TIME_UNSET || d < 0L) 0L else d
+            return if (d == C.TIME_UNSET || d < 0L) (info?.durationMs ?: 0L) else d
         }
 
-    init {
+    val bpm: Float get() = info?.bpm ?: 0f
+    val beatMs: Double get() = if (bpm > 0f) 60000.0 / bpm else 0.0
+    val speed: Float get() = (1f + tempoPercent / 100f) * (1f + nudge)
+    val effectiveBpm: Float get() = bpm * (1f + tempoPercent / 100f)
+
+    private fun buildPlayer(): ExoPlayer {
+        val factory = object : DefaultRenderersFactory(app) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink? {
+                return DefaultAudioSink.Builder(context)
+                    .setAudioProcessors(arrayOf<AudioProcessor>(fx))
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .build()
+            }
+        }
+        val p = ExoPlayer.Builder(app, factory).build()
         // Two decks must not fight over audio focus, so each player ignores it.
-        player.setAudioAttributes(
+        p.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .build(),
             false,
         )
-        player.setHandleAudioBecomingNoisy(true)
-        player.addListener(object : Player.Listener {
+        p.setHandleAudioBecomingNoisy(true)
+        p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) player.pause()
-            }
-
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                attachEq(audioSessionId)
+                if (playbackState == Player.STATE_ENDED) p.pause()
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 onError?.invoke("Cannot play this file: ${error.errorCodeName}")
             }
         })
-        attachEq(player.audioSessionId)
+        return p
+    }
+
+    init {
         applyVolume()
         applyTempo()
     }
 
     fun load(uri: Uri, name: String) {
         cuePreview = false
+        exitLoop()
+        loopStartMs = -1L
+        loopEndMs = -1L
+        cues.fill(-1L)
         player.playWhenReady = false
         player.setMediaItem(MediaItem.fromUri(uri))
         player.prepare()
         cuePointMs = 0L
         trackName = name
         hasTrack = true
+        this.uri = uri
+        info = null
+        analyzing = true
         applyTempo()
         applyVolume()
+        Analyzer.analyze(app, uri, false) { result ->
+            if (this.uri == uri) {
+                info = result
+                analyzing = false
+            }
+        }
+    }
+
+    fun play() {
+        if (!hasTrack) return
+        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
+        player.play()
+    }
+
+    fun pause() {
+        player.pause()
     }
 
     fun togglePlay() {
         if (!hasTrack) return
         cuePreview = false
-        if (player.playWhenReady) {
-            player.pause()
-        } else {
-            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
-            player.play()
-        }
+        if (player.playWhenReady) pause() else play()
     }
 
     /** CDJ-style cue: paused -> set cue here and preview while held; playing -> jump back to cue and pause. */
@@ -141,16 +218,159 @@ class Deck(context: Context) {
         player.seekTo(if (dur > 0L) ms.coerceIn(0L, dur) else ms.coerceAtLeast(0L))
     }
 
+    fun seekBy(deltaMs: Long) = seekTo(positionMs + deltaMs)
+
+    // ---- hot cues -------------------------------------------------------------------------
+
+    fun setCue(i: Int) {
+        if (hasTrack && i in 0..7) cues[i] = positionMs
+    }
+
+    fun clearCue(i: Int) {
+        if (i in 0..7) cues[i] = -1L
+    }
+
+    fun jumpCue(i: Int) {
+        if (i in 0..7 && cues[i] >= 0L) seekTo(cues[i])
+    }
+
+    // ---- loops ----------------------------------------------------------------------------
+
+    private fun armLoop() {
+        loopMessage?.cancel()
+        loopMessage = null
+        if (!loopActive || loopEndMs <= loopStartMs) return
+        val start = loopStartMs
+        loopMessage = player.createMessage { _, _ -> player.seekTo(start) }
+            .setLooper(Looper.getMainLooper())
+            .setPosition(loopEndMs)
+            .setDeleteAfterDelivery(false)
+            .send()
+    }
+
+    fun loopIn() {
+        if (!hasTrack) return
+        loopStartMs = positionMs
+        loopEndMs = -1L
+        loopActive = false
+        armLoop()
+    }
+
+    fun loopOut() {
+        if (!hasTrack || loopStartMs < 0L) return
+        val end = positionMs
+        if (end <= loopStartMs + 30L) return
+        loopEndMs = end
+        loopActive = true
+        armLoop()
+    }
+
+    fun exitLoop() {
+        loopActive = false
+        armLoop()
+    }
+
+    fun reloop() {
+        if (loopStartMs >= 0L && loopEndMs > loopStartMs) {
+            loopActive = true
+            armLoop()
+            if (positionMs > loopEndMs) seekTo(loopStartMs)
+        }
+    }
+
+    fun autoLoop(beats: Double) {
+        if (!hasTrack) return
+        val unit = if (beatMs > 0.0) beatMs else 500.0
+        val len = unit * beats
+        val pos = positionMs.toDouble()
+        var start = pos
+        val first = info?.firstBeatMs?.toDouble() ?: 0.0
+        if (beatMs > 0.0 && len >= beatMs) {
+            val k = Math.round((pos - first) / beatMs)
+            start = first + k * beatMs
+        }
+        var end = start + len
+        if (end <= pos + 20.0) {
+            start = pos
+            end = pos + len
+        }
+        loopStartMs = start.roundToLong()
+        loopEndMs = end.roundToLong()
+        loopActive = true
+        armLoop()
+    }
+
+    fun loopBeats(): Double {
+        if (loopEndMs <= loopStartMs || beatMs <= 0.0) return 0.0
+        return (loopEndMs - loopStartMs) / beatMs
+    }
+
+    fun halveLoop() {
+        if (loopEndMs > loopStartMs) {
+            loopEndMs = loopStartMs + (loopEndMs - loopStartMs) / 2
+            armLoop()
+        }
+    }
+
+    fun doubleLoop() {
+        if (loopEndMs > loopStartMs) {
+            loopEndMs = loopStartMs + (loopEndMs - loopStartMs) * 2
+            armLoop()
+        }
+    }
+
+    // ---- tempo, sync, jog -----------------------------------------------------------------
+
     fun setTempoPercent(percent: Float) {
         tempoPercent = percent
         applyTempo()
     }
 
+    /** Tempo percent this deck needs to match [master]'s current BPM, or null if either BPM is unknown. */
+    fun syncPercentFor(master: Deck): Float? {
+        if (bpm <= 0f || master.bpm <= 0f) return null
+        val target = master.effectiveBpm
+        var ratio = target / bpm
+        while (ratio > 1.41f) ratio /= 2f
+        while (ratio < 0.70f) ratio *= 2f
+        return ((ratio - 1f) * 100f).coerceIn(-50f, 50f)
+    }
+
+    /** Move this deck so its beats land on [master]'s beats. */
+    fun alignPhaseTo(master: Deck) {
+        val mine = info ?: return
+        val theirs = master.info ?: return
+        if (beatMs <= 0.0 || master.beatMs <= 0.0) return
+        val mp = (master.positionMs - theirs.firstBeatMs) / master.beatMs
+        val mFrac = mp - floor(mp)
+        val my = (positionMs - mine.firstBeatMs) / beatMs
+        val myFrac = my - floor(my)
+        var d = myFrac - mFrac
+        if (d > 0.5) d -= 1.0
+        if (d < -0.5) d += 1.0
+        seekTo((positionMs - d * beatMs).roundToLong())
+    }
+
+    /** Jog wheel: pitch-bend while playing, fine search while paused. delta is signed. */
+    fun jog(delta: Int) {
+        if (!hasTrack) return
+        if (player.playWhenReady) {
+            nudge = (delta / 64f * 0.4f).coerceIn(-0.1f, 0.1f)
+            applyTempo()
+            handler.removeCallbacks(nudgeReset)
+            handler.postDelayed(nudgeReset, 90L)
+        } else {
+            seekBy(delta * 12L)
+        }
+    }
+
     /** band: 0 = low, 1 = mid, 2 = high. v: 0..1 with 0.5 flat. */
     fun setEq(band: Int, v: Float) {
-        if (band !in 0..2) return
-        eq[band] = v.coerceIn(0f, 1f)
-        applyEq()
+        when (band) {
+            0 -> fx.low = v
+            1 -> fx.mid = v
+            2 -> fx.high = v
+        }
     }
 
     /** Pick where this deck's sound goes (phone speaker, USB audio, headphones). null = automatic. */
@@ -159,66 +379,21 @@ class Deck(context: Context) {
     }
 
     fun release() {
-        try {
-            equalizer?.release()
-        } catch (e: Exception) {
-            // ignore
-        }
-        equalizer = null
+        handler.removeCallbacksAndMessages(null)
+        loopMessage?.cancel()
         player.release()
     }
 
     private fun applyVolume() {
-        player.volume = (channel * channel * crossGain).coerceIn(0f, 1f)
+        player.volume = (channel * channel * crossGain * master).coerceIn(0f, 1f)
     }
 
     private fun applyTempo() {
-        val speed = (1f + tempoPercent / 100f).coerceIn(0.25f, 2f)
-        val pitch = if (keylock) 1f else speed
-        player.playbackParameters = PlaybackParameters(speed, pitch)
+        val s = speed.coerceIn(0.25f, 2f)
+        val pitch = if (keylock) 1f else s
+        player.playbackParameters = PlaybackParameters(s, pitch)
     }
 
-    private fun attachEq(sessionId: Int) {
-        try {
-            equalizer?.release()
-        } catch (e: Exception) {
-            // ignore
-        }
-        equalizer = null
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET) return
-        try {
-            val e = Equalizer(0, sessionId)
-            e.setEnabled(true)
-            equalizer = e
-            applyEq()
-        } catch (t: Throwable) {
-            // Some devices have no system equalizer; the deck still works without EQ.
-            equalizer = null
-        }
-    }
-
-    private fun applyEq() {
-        val e = equalizer ?: return
-        try {
-            val range = e.bandLevelRange
-            val minLevel = range[0].toInt()
-            val maxLevel = range[1].toInt()
-            for (i in 0 until e.numberOfBands.toInt()) {
-                val hz = e.getCenterFreq(i.toShort()) / 1000
-                val v = when {
-                    hz < 250 -> eq[0]
-                    hz < 3000 -> eq[1]
-                    else -> eq[2]
-                }
-                val level = if (v >= 0.5f) {
-                    maxLevel * (v - 0.5f) * 2f
-                } else {
-                    minLevel * (0.5f - v) * 2f
-                }
-                e.setBandLevel(i.toShort(), level.toInt().toShort())
-            }
-        } catch (t: Throwable) {
-            // ignore
-        }
-    }
+    @Suppress("unused")
+    private fun near(a: Float, b: Float) = abs(a - b) < 0.001f
 }

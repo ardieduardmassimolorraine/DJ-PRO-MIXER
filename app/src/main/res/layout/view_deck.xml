@@ -4,46 +4,77 @@
     android:layout_height="match_parent"
     android:background="@drawable/panel_bg"
     android:orientation="horizontal"
-    android:padding="8dp">
+    android:padding="6dp">
 
-    <!-- Left: track info, transport, EQ -->
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="match_parent"
         android:layout_weight="1"
         android:orientation="vertical">
 
-        <TextView
-            android:id="@+id/title"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:singleLine="true"
-            android:text="Tap LOAD to choose a track"
-            android:textColor="@color/text"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+            android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/time"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="0:00   -0:00"
-            android:textColor="@color/dim"
-            android:textSize="11sp" />
+            <TextView
+                android:id="@+id/title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="Press LOAD"
+                android:textColor="@color/text"
+                android:textSize="12sp"
+                android:textStyle="bold" />
 
-        <SeekBar
-            android:id="@+id/seek"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:paddingStart="0dp"
-            android:paddingEnd="0dp" />
+            <TextView
+                android:id="@+id/bpm"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="--"
+                android:textColor="@color/text"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="2dp"
+                android:text="BPM"
+                android:textColor="@color/dim"
+                android:textSize="8sp" />
+        </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="42dp"
-            android:layout_marginTop="4dp"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/time"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="0:00   -0:00"
+                android:textColor="@color/dim"
+                android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/loopInfo"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="#3CE08A"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:layout_marginTop="3dp"
             android:orientation="horizontal">
 
             <Button
@@ -51,7 +82,7 @@
                 style="@style/DJButton"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_marginEnd="3dp"
+                android:layout_marginEnd="2dp"
                 android:layout_weight="1"
                 android:text="LOAD" />
 
@@ -60,8 +91,8 @@
                 style="@style/DJButton"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_marginStart="3dp"
-                android:layout_marginEnd="3dp"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
                 android:layout_weight="1"
                 android:text="CUE" />
 
@@ -70,94 +101,214 @@
                 style="@style/DJButton"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_marginStart="3dp"
-                android:layout_weight="1.3"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1.2"
                 android:text="PLAY" />
+
+            <Button
+                android:id="@+id/btnSync"
+                style="@style/DJButton"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1"
+                android:text="SYNC" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="24dp"
+            android:layout_marginTop="3dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnLoopIn"
+                style="@style/DJSmall"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1"
+                android:text="IN" />
+
+            <Button
+                android:id="@+id/btnLoopOut"
+                style="@style/DJSmall"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1"
+                android:text="OUT" />
+
+            <Button
+                android:id="@+id/btnLoop"
+                style="@style/DJSmall"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1.3"
+                android:text="LOOP" />
+
+            <Button
+                android:id="@+id/btnHalf"
+                style="@style/DJSmall"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="0.8"
+                android:text="1/2" />
+
+            <Button
+                android:id="@+id/btnDouble"
+                style="@style/DJSmall"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_weight="0.8"
+                android:text="x2" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="20dp"
+            android:layout_marginTop="3dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/modeCue"
+                style="@style/DJSmall"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1"
+                android:text="CUES"
+                android:textSize="9sp" />
+
+            <Button
+                android:id="@+id/modeLoop"
+                style="@style/DJSmall"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1"
+                android:text="LOOPS"
+                android:textSize="9sp" />
+
+            <Button
+                android:id="@+id/modeJump"
+                style="@style/DJSmall"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1"
+                android:text="JUMP"
+                android:textSize="9sp" />
+
+            <Button
+                android:id="@+id/modeSample"
+                style="@style/DJSmall"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1"
+                android:text="SAMPLER"
+                android:textSize="9sp" />
         </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="3dp"
             android:layout_weight="1"
             android:orientation="horizontal">
 
-            <LinearLayout
+            <Button
+                android:id="@+id/pad0"
+                style="@style/DJSmall"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:orientation="vertical">
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1" />
 
-                <com.ardi.djbasic.ui.KnobView
-                    android:id="@+id/knobHigh"
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:minHeight="40dp"
-                    android:minWidth="40dp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="HIGH"
-                    android:textColor="@color/dim"
-                    android:textSize="10sp" />
-            </LinearLayout>
-
-            <LinearLayout
+            <Button
+                android:id="@+id/pad1"
+                style="@style/DJSmall"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:orientation="vertical">
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1" />
 
-                <com.ardi.djbasic.ui.KnobView
-                    android:id="@+id/knobMid"
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:minHeight="40dp"
-                    android:minWidth="40dp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="MID"
-                    android:textColor="@color/dim"
-                    android:textSize="10sp" />
-            </LinearLayout>
-
-            <LinearLayout
+            <Button
+                android:id="@+id/pad2"
+                style="@style/DJSmall"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:orientation="vertical">
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1" />
 
-                <com.ardi.djbasic.ui.KnobView
-                    android:id="@+id/knobLow"
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:minHeight="40dp"
-                    android:minWidth="40dp" />
+            <Button
+                android:id="@+id/pad3"
+                style="@style/DJSmall"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1" />
+        </LinearLayout>
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="LOW"
-                    android:textColor="@color/dim"
-                    android:textSize="10sp" />
-            </LinearLayout>
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="3dp"
+            android:layout_weight="1"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/pad4"
+                style="@style/DJSmall"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1" />
+
+            <Button
+                android:id="@+id/pad5"
+                style="@style/DJSmall"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1" />
+
+            <Button
+                android:id="@+id/pad6"
+                style="@style/DJSmall"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1" />
+
+            <Button
+                android:id="@+id/pad7"
+                style="@style/DJSmall"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Tempo column -->
     <LinearLayout
-        android:layout_width="64dp"
+        android:layout_width="56dp"
         android:layout_height="match_parent"
-        android:layout_marginStart="8dp"
+        android:layout_marginStart="6dp"
         android:gravity="center_horizontal"
         android:orientation="vertical">
 
@@ -167,7 +318,7 @@
             android:layout_height="wrap_content"
             android:text="+0.0%"
             android:textColor="@color/text"
-            android:textSize="12sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
 
         <com.ardi.djbasic.ui.FaderView
@@ -178,44 +329,18 @@
 
         <Button
             android:id="@+id/btnRange"
-            style="@style/DJButton"
+            style="@style/DJSmall"
             android:layout_width="match_parent"
-            android:layout_height="28dp"
-            android:layout_marginTop="2dp"
-            android:text="±8%"
-            android:textSize="11sp" />
+            android:layout_height="24dp"
+            android:text="+-8%" />
 
         <Button
             android:id="@+id/btnKeylock"
-            style="@style/DJButton"
+            style="@style/DJSmall"
             android:layout_width="match_parent"
-            android:layout_height="28dp"
-            android:layout_marginTop="4dp"
-            android:text="KEY"
-            android:textSize="11sp" />
-    </LinearLayout>
-
-    <!-- Volume column -->
-    <LinearLayout
-        android:layout_width="48dp"
-        android:layout_height="match_parent"
-        android:layout_marginStart="4dp"
-        android:gravity="center_horizontal"
-        android:orientation="vertical">
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="VOL"
-            android:textColor="@color/dim"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <com.ardi.djbasic.ui.FaderView
-            android:id="@+id/volume"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1" />
+            android:layout_height="24dp"
+            android:layout_marginTop="3dp"
+            android:text="KEY" />
     </LinearLayout>
 
 </LinearLayout>

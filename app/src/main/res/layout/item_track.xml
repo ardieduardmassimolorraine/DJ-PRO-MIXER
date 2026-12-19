@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="44dp"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="4dp"
+    android:paddingEnd="4dp">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/trackTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:textColor="@color/text"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/trackArtist"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:textColor="@color/dim"
+            android:textSize="10sp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/trackBpm"
+        android:layout_width="56dp"
+        android:layout_height="wrap_content"
+        android:gravity="end"
+        android:textColor="@color/text"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/trackTime"
+        android:layout_width="50dp"
+        android:layout_height="wrap_content"
+        android:gravity="end"
+        android:textColor="@color/dim"
+        android:textSize="11sp" />
+
+    <Button
+        android:id="@+id/toA"
+        style="@style/DJSmall"
+        android:layout_width="44dp"
+        android:layout_height="32dp"
+        android:layout_marginStart="10dp"
+        android:text="A"
+        android:textColor="@color/deck_a"
+        android:textSize="14sp" />
+
+    <Button
+        android:id="@+id/toB"
+        style="@style/DJSmall"
+        android:layout_width="44dp"
+        android:layout_height="32dp"
+        android:layout_marginStart="4dp"
+        android:text="B"
+        android:textColor="@color/deck_b"
+        android:textSize="14sp" />
+</LinearLayout>

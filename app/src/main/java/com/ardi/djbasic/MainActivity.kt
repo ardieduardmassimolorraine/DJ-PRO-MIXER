@@ -1,5 +1,6 @@
 package com.ardi.djbasic
 
+import android.Manifest
 import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.PackageManager
@@ -10,9 +11,8 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.provider.OpenableColumns
+import android.view.Choreographer
 import android.view.WindowManager
 import android.widget.ScrollView
 import android.widget.TextView
@@ -28,19 +28,27 @@ class MainActivity : ComponentActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var decks: List<Deck>
     private lateinit var controllers: List<DeckController>
+    private lateinit var library: LibraryController
+    private lateinit var sampler: Sampler
     private lateinit var midi: MidiController
     private lateinit var usbHost: UsbMidiHost
 
-    private val ui = Handler(Looper.getMainLooper())
     private var pendingDeck = 0
     private var midiState = ""
     private var lastMidi = ""
     private var messageCount = 0
-    private var tickCount = 0
+    private var frameCount = 0
     private var shownStatus = ""
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) loadTrack(pendingDeck, uri)
+        if (uri != null) {
+            loadTrack(pendingDeck, uri, displayName(uri))
+            library.hide()
+        }
+    }
+
+    private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) library.refresh()
     }
 
     private val actions = object : MidiMapper.Actions {
@@ -57,12 +65,32 @@ class MainActivity : ComponentActivity() {
             requestLoad(deck)
         }
 
+        override fun sync(deck: Int) {
+            controllers.getOrNull(deck)?.syncPressed()
+        }
+
+        override fun pad(deck: Int, index: Int, down: Boolean) {
+            controllers.getOrNull(deck)?.padEvent(index, down)
+        }
+
+        override fun jog(deck: Int, delta: Int) {
+            decks.getOrNull(deck)?.jog(delta)
+        }
+
         override fun tempo(deck: Int, fader: Float) {
-            controllers.getOrNull(deck)?.setTempoFader(fader, true)
+            controllers.getOrNull(deck)?.setTempoFader(fader, true, true)
         }
 
         override fun volume(deck: Int, v: Float) {
             controllers.getOrNull(deck)?.setVolume(v, true)
+        }
+
+        override fun trim(deck: Int, v: Float) {
+            controllers.getOrNull(deck)?.setTrim(v, true)
+        }
+
+        override fun filter(deck: Int, v: Float) {
+            controllers.getOrNull(deck)?.setFilter(v, true)
         }
 
         override fun eq(deck: Int, band: Int, v: Float) {
@@ -76,17 +104,18 @@ class MainActivity : ComponentActivity() {
 
     private val mapper = MidiMapper(actions)
 
-    private val tick = object : Runnable {
-        override fun run() {
-            controllers.forEach { it.refresh() }
-            tickCount++
-            if (tickCount % 40 == 0) usbHost.scan()
+    private val frame = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            controllers[0].refresh(binding.waveA)
+            controllers[1].refresh(binding.waveB)
+            frameCount++
+            if (frameCount % 120 == 0) usbHost.scan()
             val status = "$midiState  |  ${usbHost.status}  |  msgs $messageCount  $lastMidi"
             if (status != shownStatus) {
                 shownStatus = status
                 binding.midiStatus.text = status
             }
-            ui.postDelayed(this, 50L)
+            Choreographer.getInstance().postFrameCallback(this)
         }
     }
 
@@ -98,11 +127,18 @@ class MainActivity : ComponentActivity() {
 
         decks = listOf(Deck(this), Deck(this))
         decks.forEach { d -> d.onError = { msg -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } }
+        sampler = Sampler()
 
+        val colorA = getColor(R.color.deck_a)
+        val colorB = getColor(R.color.deck_b)
         controllers = listOf(
-            DeckController(decks[0], binding.deckA, getColor(R.color.deck_a)) { requestLoad(0) },
-            DeckController(decks[1], binding.deckB, getColor(R.color.deck_b)) { requestLoad(1) },
+            DeckController(decks[0], { decks[1] }, binding.deckA, binding.stripA, sampler, colorA) { requestLoad(0) },
+            DeckController(decks[1], { decks[0] }, binding.deckB, binding.stripB, sampler, colorB) { requestLoad(1) },
         )
+        binding.waveA.deck = decks[0]
+        binding.waveA.accent = colorA
+        binding.waveB.deck = decks[1]
+        binding.waveB.accent = colorB
 
         binding.crossfader.vertical = false
         binding.crossfader.accent = Color.WHITE
@@ -111,6 +147,27 @@ class MainActivity : ComponentActivity() {
         binding.crossfader.onChange = { v -> setCrossfader(v, false) }
         setCrossfader(0.5f, false)
 
+        binding.knobMaster.detent = false
+        binding.knobMaster.accent = Color.WHITE
+        binding.knobMaster.value = 0.85f
+        binding.knobMaster.onChange = { v -> setMaster(v) }
+        setMaster(0.85f)
+
+        library = LibraryController(
+            context = this,
+            ui = binding.library,
+            onLoad = { deck, track ->
+                loadTrack(deck, track.uri, track.title)
+                library.hide()
+            },
+            onFiles = { picker.launch(arrayOf("audio/*")) },
+            needPermission = {
+                val p = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
+                permission.launch(p)
+            },
+        )
+
+        binding.btnLib.setOnClickListener { library.show() }
         binding.btnOut.setOnClickListener { chooseOutput() }
         binding.btnInfo.setOnClickListener { showInfo() }
 
@@ -127,15 +184,21 @@ class MainActivity : ComponentActivity() {
         midi.start()
         usbHost.start()
 
-        ui.post(tick)
+        Choreographer.getInstance().postFrameCallback(frame)
     }
 
     override fun onDestroy() {
-        ui.removeCallbacks(tick)
+        Choreographer.getInstance().removeFrameCallback(frame)
         usbHost.stop()
         midi.stop()
+        sampler.release()
         decks.forEach { it.release() }
         super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (library.isVisible) library.hide() else super.onBackPressed()
     }
 
     private fun onMidi(status: Int, d1: Int, d2: Int) {
@@ -146,11 +209,12 @@ class MainActivity : ComponentActivity() {
 
     private fun requestLoad(deck: Int) {
         pendingDeck = deck
-        picker.launch(arrayOf("audio/*"))
+        library.show()
     }
 
-    private fun loadTrack(deck: Int, uri: Uri) {
-        decks[deck].load(uri, displayName(uri))
+    private fun loadTrack(deck: Int, uri: Uri, name: String) {
+        decks[deck].load(uri, name)
+        pendingDeck = deck
     }
 
     /** Crossfader: 0 = all A, 1 = all B. Both decks at full volume in the middle. */
@@ -158,6 +222,11 @@ class MainActivity : ComponentActivity() {
         if (updateView) binding.crossfader.value = v
         decks[0].crossGain = min(1f, (1f - v) * 2f)
         decks[1].crossGain = min(1f, v * 2f)
+    }
+
+    private fun setMaster(v: Float) {
+        decks.forEach { it.master = v }
+        sampler.volume = v
     }
 
     private fun displayName(uri: Uri): String {
@@ -200,6 +269,7 @@ class MainActivity : ComponentActivity() {
             .setItems(labels.toTypedArray()) { _, which ->
                 val dev = if (which == 0) null else devs[which - 1]
                 decks.forEach { it.setOutputDevice(dev) }
+                sampler.setOutputDevice(dev)
                 Toast.makeText(this, "Sound: " + labels[which], Toast.LENGTH_SHORT).show()
             }
             .show()

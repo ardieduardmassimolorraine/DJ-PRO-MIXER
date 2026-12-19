@@ -7,6 +7,10 @@
         <item name="android:navigationBarColor">@color/bg</item>
     </style>
 
+    <style name="DJSmall" parent="DJButton">
+        <item name="android:textSize">10sp</item>
+    </style>
+
     <style name="DJButton" parent="android:Widget.Material.Button">
         <item name="android:background">@drawable/btn_bg</item>
         <item name="android:textColor">@color/text</item>

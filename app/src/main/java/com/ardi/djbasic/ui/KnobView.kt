@@ -30,6 +30,9 @@ class KnobView @JvmOverloads constructor(
 
     var onChange: ((Float) -> Unit)? = null
 
+    /** Snap to the centre (0.5) when close. Turn off for level knobs. */
+    var detent = true
+
     var value = 0.5f
         set(v) {
             field = v.coerceIn(0f, 1f)
@@ -96,7 +99,7 @@ class KnobView @JvmOverloads constructor(
                 // accumulate unsnapped so the centre detent doesn't swallow slow drags
                 raw = (raw + dy / dp(150f)).coerceIn(0f, 1f)
                 var nv = raw
-                if (abs(nv - 0.5f) < 0.02f) nv = 0.5f
+                if (detent && abs(nv - 0.5f) < 0.02f) nv = 0.5f
                 if (nv != value) {
                     value = nv
                     onChange?.invoke(nv)

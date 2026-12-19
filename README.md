@@ -1,37 +1,30 @@
 # DJ PRO MIXER
 
-Two-deck Android DJ app with Pioneer DDJ-SB3 support over USB MIDI.
+Two-deck Android DJ app with Pioneer DDJ-SB3 support over USB.
 
 ## Features
 
-- Two decks: load any audio file, play/pause, CDJ-style cue, seek bar
-- Tempo fader with selectable range (8, 16, 50 percent) and key lock
-- Channel volume faders, 3-band EQ per deck, crossfader
-- Pioneer DDJ-SB3 mapped over Android's MIDI API (plug in with a USB-C OTG cable)
-- The top bar shows the last raw MIDI message, so you can remap anything
+- Scrolling waveforms with beat grid, cues and loops; drag to scrub, tap the strip to jump
+- Library from your phone's music with search and a BPM column; ANALYZE ALL fills in every BPM
+- Automatic BPM and beat-grid detection, SYNC (tempo plus beat alignment)
+- Tempo fader (8, 16 or 50 percent) with key lock
+- Per channel: trim, 3-band EQ, DJ filter, reverb, volume fader, level meter
+- Crossfader and master level
+- Loops (in, out, reloop, halve, double, auto loops from 1/8 to 16 beats)
+- 8 hot cues, beat jump, 8 built-in sampler sounds
+- DDJ-SB3 over USB MIDI, with a direct-USB fallback and an INFO screen
+- OUT button to pick where the sound goes
 
 ## Build
 
-Open the folder in Android Studio and run, or push to GitHub: the workflow in
-`.github/workflows/build-apk.yml` builds `app-debug.apk` and attaches it to the run
-(Actions tab, open the latest run, Artifacts).
+Push to `main`: the workflow in `.github/workflows/build-apk.yml` builds the APK and
+publishes it under Releases. Or open the folder in Android Studio and run.
 
 ## DDJ-SB3 mapping
 
-Edit the constants at the bottom of `MidiMapper.kt`.
+Edit the constants at the bottom of `MidiMapper.kt`. The top bar shows the last raw MIDI message.
 
-| Control | MIDI |
-| --- | --- |
-| Play | note 0x0B, channel 1 or 2 |
-| Cue | note 0x0C, channel 1 or 2 |
-| Tempo slider | CC 0x00 (+0x20 LSB), channel 1 or 2 |
-| Channel fader | CC 0x13 (+0x20 LSB), channel 1 or 2 |
-| EQ high / mid / low | CC 0x07 / 0x0B / 0x0F (+0x20 LSB), channel 1 or 2 |
-| Crossfader | CC 0x1F (+0x20 LSB), channel 7 |
-| Load A / B | note 0x46 / 0x47, channel 7 |
+## Not included
 
-## Limits
-
-- No BPM detection, sync, loops, hot cues, jog wheels or effects yet
-- The EQ uses the phone's system equalizer, so its cut depth depends on the phone
-- Audio plays through the phone's normal output; the controller's own sound card is only used if Android routes to it
+- Headphone cue / split output (Android cannot send one app to two outputs at once)
+- Scratching, slicer, beat FX other than reverb, 4-deck mode, microphone input, recording

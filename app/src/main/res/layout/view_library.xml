@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#F20B0D12"
+    android:clickable="true"
+    android:focusable="true"
+    android:orientation="vertical"
+    android:padding="8dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="36dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:letterSpacing="0.15"
+            android:text="LIBRARY"
+            android:textColor="@color/text"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/search"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="10dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:hint="Search title or artist"
+            android:imeOptions="actionSearch|flagNoExtractUi"
+            android:inputType="text"
+            android:singleLine="true"
+            android:textColor="@color/text"
+            android:textColorHint="@color/dim"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnAnalyze"
+            style="@style/DJSmall"
+            android:layout_width="86dp"
+            android:layout_height="30dp"
+            android:text="ANALYZE ALL" />
+
+        <Button
+            android:id="@+id/btnFiles"
+            style="@style/DJSmall"
+            android:layout_width="64dp"
+            android:layout_height="30dp"
+            android:layout_marginStart="4dp"
+            android:text="FILES..." />
+
+        <Button
+            android:id="@+id/btnClose"
+            style="@style/DJSmall"
+            android:layout_width="56dp"
+            android:layout_height="30dp"
+            android:layout_marginStart="4dp"
+            android:text="CLOSE" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:layout_marginBottom="4dp"
+        android:textColor="@color/dim"
+        android:textSize="10sp" />
+
+    <ListView
+        android:id="@+id/list"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:divider="#1D2230"
+        android:dividerHeight="1dp" />
+
+</LinearLayout>
