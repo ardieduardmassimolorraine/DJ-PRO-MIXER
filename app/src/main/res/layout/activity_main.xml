@@ -6,6 +6,7 @@
     android:background="@color/bg">
 
     <LinearLayout
+        android:id="@+id/mainContent"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
@@ -55,11 +56,19 @@
                 android:layout_marginStart="3dp" />
 
             <Button
+                android:id="@+id/btnQuant"
+                style="@style/DJSmall"
+                android:layout_width="30dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="8dp"
+                android:text="Q" />
+
+            <Button
                 android:id="@+id/btnLib"
                 style="@style/DJSmall"
                 android:layout_width="62dp"
                 android:layout_height="26dp"
-                android:layout_marginStart="8dp"
+                android:layout_marginStart="4dp"
                 android:text="LIBRARY" />
 
             <Button
@@ -137,6 +146,13 @@
             android:layout_height="66dp"
             android:layout_marginTop="3dp" />
     </LinearLayout>
+
+    <include
+        android:id="@+id/stage"
+        layout="@layout/view_stage"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
     <include
         android:id="@+id/library"

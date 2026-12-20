@@ -302,3 +302,104 @@ class NoiseFx(rate: Double) : BeatEffect(rate) {
         outR = r + hp * amp
     }
 }
+
+/** Room reverb as a Beat FX. */
+class ReverbFx(rate: Double) : BeatEffect(rate) {
+    private val reverb = Reverb(rate, 0.86f, 0.2f)
+
+    override val hasTail: Boolean get() = true
+
+    override fun tick(l: Float, r: Float) {
+        val g = inGain
+        reverb.process(l * g, r * g)
+        outL = l * (1f - 0.25f * level) + reverb.wetL * level * 1.9f
+        outR = r * (1f - 0.25f * level) + reverb.wetR * level * 1.9f
+    }
+}
+
+/** Warm tape-style echo: dark, slightly saturated repeats with a little wow. */
+class TapeFx(rate: Double) : BeatEffect(rate) {
+    private val size = (rate * 2.2).toInt()
+    private val bl = FloatArray(size)
+    private val br = FloatArray(size)
+    private var wp = 0
+    private var delay = rate * 0.5
+    private var lpL = 0f
+    private var lpR = 0f
+    private var wow = 0.0
+
+    override val hasTail: Boolean get() = true
+
+    override fun tick(l: Float, r: Float) {
+        val target = (periodMs * 0.001 * rate).coerceIn(rate * 0.04, rate * 2.0)
+        delay += (target - delay) * 0.0004
+        wow += 0.7 / rate
+        if (wow >= 1.0) wow -= 1.0
+        val d = delay * (1.0 + 0.003 * sin(TWO_PI * wow))
+        val dl = readFrac(bl, wp, d)
+        val dr = readFrac(br, wp, d)
+        lpL += 0.35f * (dl - lpL)
+        lpR += 0.35f * (dr - lpR)
+        val fb = 0.5f + 0.25f * level
+        val gi = inGain
+        bl[wp] = kotlin.math.tanh((l * gi + lpL * fb).toDouble()).toFloat()
+        br[wp] = kotlin.math.tanh((r * gi + lpR * fb).toDouble()).toFloat()
+        wp++
+        if (wp >= size) wp = 0
+        outL = l + lpL * level * 1.1f
+        outR = r + lpR * level * 1.1f
+    }
+}
+
+/** Auto-pan: swings the sound between the ears on the beat. */
+class PanFx(rate: Double) : BeatEffect(rate) {
+    private var phase = 0.0
+
+    override fun tick(l: Float, r: Float) {
+        phase += 1.0 / (periodMs * 2.0 * 0.001 * rate)
+        if (phase >= 1.0) phase -= 1.0
+        val p = (0.5 + 0.5 * sin(TWO_PI * phase)).toFloat()
+        outL = l * (1f - level * p)
+        outR = r * (1f - level * (1f - p))
+    }
+}
+
+/** Filter sweep locked to the beat: low-pass "wobble", or a high-pass sweep when [highPass]. */
+class WobbleFx(rate: Double, private val highPass: Boolean) : BeatEffect(rate) {
+    private var phase = 0.0
+    private var lpL = 0f
+    private var lpR = 0f
+    private var coef = 0.1f
+    private var count = 0
+
+    override fun tick(l: Float, r: Float) {
+        if (count <= 0) {
+            count = 16
+            phase += 16.0 / (periodMs * (if (highPass) 4.0 else 1.0) * 0.001 * rate)
+            if (phase >= 1.0) phase -= 1.0
+            val s = 0.5 + 0.5 * sin(TWO_PI * phase)
+            val f = if (highPass) 150.0 * 10.0.pow(1.5 * s) else 180.0 * 10.0.pow(1.5 * s)
+            coef = (1.0 - exp(-TWO_PI * f / rate)).toFloat()
+        }
+        count--
+        lpL += coef * (l - lpL)
+        lpR += coef * (r - lpR)
+        val wl = if (highPass) l - lpL else lpL
+        val wr = if (highPass) r - lpR else lpR
+        outL = l * (1f - level) + wl * level
+        outR = r * (1f - level) + wr * level
+    }
+}
+
+/** Ring modulator: metallic robot voice. */
+class RobotFx(rate: Double) : BeatEffect(rate) {
+    private var phase = 0.0
+
+    override fun tick(l: Float, r: Float) {
+        phase += 110.0 / rate
+        if (phase >= 1.0) phase -= 1.0
+        val m = sin(TWO_PI * phase).toFloat()
+        outL = l * (1f - level) + l * m * level * 1.4f
+        outR = r * (1f - level) + r * m * level * 1.4f
+    }
+}

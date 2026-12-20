@@ -3,6 +3,7 @@ package com.ardi.djbasic
 import android.Manifest
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -43,6 +44,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var usbHost: UsbMidiHost
     private lateinit var fxController: FxController
     private lateinit var learn: MidiLearn
+    private lateinit var stages: List<StageController>
+    private var themeShown = 0
     private val monitor = Monitor()
     private val bank = FxBank()
     private var crossValue = 0.5f
@@ -59,6 +62,17 @@ class MainActivity : ComponentActivity() {
         if (uri != null) {
             loadTrack(pendingDeck, uri, displayName(uri))
             library.hide()
+        }
+    }
+
+    private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (e: Exception) {
+                // the folder still works for this run
+            }
+            library.addFolder(uri)
         }
     }
 
@@ -121,8 +135,12 @@ class MainActivity : ComponentActivity() {
 
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
-            controllers[0].refresh(binding.waveA)
-            controllers[1].refresh(binding.waveB)
+            if (themeShown == 0) {
+                controllers[0].refresh(binding.waveA)
+                controllers[1].refresh(binding.waveB)
+            } else {
+                stages.forEach { it.refresh() }
+            }
             frameCount++
             if (frameCount % 120 == 0) usbHost.scan()
             val status = "$midiState  |  ${usbHost.status}  |  msgs $messageCount  $lastMidi"
@@ -153,6 +171,10 @@ class MainActivity : ComponentActivity() {
         controllers = listOf(
             DeckController(decks[0], { decks[1] }, binding.deckA, binding.stripA, sampler, colorA, "A") { requestLoad(0) },
             DeckController(decks[1], { decks[0] }, binding.deckB, binding.stripB, sampler, colorB, "B") { requestLoad(1) },
+        )
+        stages = listOf(
+            StageController(decks[0], { decks[1] }, binding.stage.stageA, colorA, "A", { requestLoad(0) }, { controllers[0].syncPressed() }),
+            StageController(decks[1], { decks[0] }, binding.stage.stageB, colorB, "B", { requestLoad(1) }, { controllers[1].syncPressed() }),
         )
         binding.waveA.deck = decks[0]
         binding.waveA.accent = colorA
@@ -185,10 +207,16 @@ class MainActivity : ComponentActivity() {
                 val p = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
                 permission.launch(p)
             },
+            onAddFolder = { folderPicker.launch(null) },
         )
 
         binding.btnLib.setOnClickListener { library.show() }
         binding.btnMenu.setOnClickListener { showMenu() }
+        binding.btnQuant.setOnClickListener { setQuantize(!Prefs.quantize) }
+        binding.stage.stLib.setOnClickListener { library.show() }
+        binding.stage.stMenu.setOnClickListener { showMenu() }
+        binding.stage.stQuant.setOnClickListener { setQuantize(!Prefs.quantize) }
+        setQuantize(Prefs.quantize)
         binding.learnDone.setOnClickListener { stopLearn() }
 
         fxController = FxController(binding.bottom, bank, monitor, decks, sampler)
@@ -202,8 +230,8 @@ class MainActivity : ComponentActivity() {
         learn.addValue("xfader", "CROSSFADER", binding.bottom.crossfader) { setCrossfader(it, true) }
         learn.onStatus = { binding.learnText.text = it }
 
-        applyDiscs()
         applyZoom()
+        applyTheme(Prefs.theme)
 
         midi = MidiController(
             context = this,
@@ -244,7 +272,7 @@ class MainActivity : ComponentActivity() {
 
     private fun requestLoad(deck: Int) {
         pendingDeck = deck
-        library.show()
+        library.show(deck)
     }
 
     private fun loadTrack(deck: Int, uri: Uri, name: String) {
@@ -305,16 +333,46 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun applyDiscs() {
-        controllers.forEach { it.setDiscs(Prefs.discs) }
-    }
-
     private fun applyZoom() {
         binding.waveA.windowMs = Prefs.zoomMs
         binding.waveB.windowMs = Prefs.zoomMs
+        binding.stage.stageA.stWave.windowMs = Prefs.zoomMs
+        binding.stage.stageB.stWave.windowMs = Prefs.zoomMs
+    }
+
+    private fun setQuantize(on: Boolean) {
+        Prefs.quantize = on
+        Ui.style(binding.btnQuant, on, getColor(R.color.fx))
+        Ui.style(binding.stage.stQuant, on, getColor(R.color.fx))
+    }
+
+    /** 0 = classic mixer, 1 = big waveforms, 2 = big discs. */
+    private fun applyTheme(theme: Int) {
+        themeShown = theme
+        val stage = binding.stage.root
+        binding.mainContent.visibility = if (theme == 0) View.VISIBLE else View.GONE
+        stage.visibility = if (theme == 0) View.GONE else View.VISIBLE
+        if (theme == 0) return
+        val discs = theme == 2
+        val lay = binding.stage.stageDecks
+        lay.orientation = if (discs) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        val gap = (4 * resources.displayMetrics.density).toInt()
+        for ((i, v) in listOf(binding.stage.stageA.root, binding.stage.stageB.root).withIndex()) {
+            val lp = LinearLayout.LayoutParams(
+                if (discs) 0 else LinearLayout.LayoutParams.MATCH_PARENT,
+                if (discs) LinearLayout.LayoutParams.MATCH_PARENT else 0,
+                1f,
+            )
+            if (i == 1) {
+                if (discs) lp.marginStart = gap else lp.topMargin = gap
+            }
+            v.layoutParams = lp
+        }
+        stages.forEach { it.setTheme(theme) }
     }
 
     private fun startLearn() {
+        if (themeShown != 0) applyTheme(0)
         learn.start()
         binding.learnBar.visibility = View.VISIBLE
     }
@@ -322,6 +380,7 @@ class MainActivity : ComponentActivity() {
     private fun stopLearn() {
         learn.stop()
         binding.learnBar.visibility = View.GONE
+        if (Prefs.theme != 0) applyTheme(Prefs.theme)
         Toast.makeText(this, "MIDI learn saved (" + learn.bindingCount + " controls)", Toast.LENGTH_SHORT).show()
     }
 
@@ -371,11 +430,18 @@ class MainActivity : ComponentActivity() {
             col.addView(b)
         }
 
-        switchRow("Discs: show vinyl platters instead of pads", Prefs.discs) {
-            Prefs.discs = it
-            applyDiscs()
+        val themeNames = arrayOf("Classic mixer", "Big waveforms", "Big discs")
+        buttonRow("Theme: " + themeNames[Prefs.theme]) { b ->
+            Prefs.theme = (Prefs.theme + 1) % 3
+            applyTheme(Prefs.theme)
+            b.text = "Theme: " + themeNames[Prefs.theme]
         }
-        switchRow("Quantize: snap cues and loops to the beat", Prefs.quantize) { Prefs.quantize = it }
+        switchRow("Quantize: snap cues and loops to the beat", Prefs.quantize) { setQuantize(it) }
+        val loopNames = arrayOf("1/2 beat", "1 beat", "2 beats", "4 beats", "8 beats", "16 beats")
+        buttonRow("Auto loop length: " + loopNames[Prefs.autoLoop]) { b ->
+            Prefs.autoLoop = (Prefs.autoLoop + 1) % loopNames.size
+            b.text = "Auto loop length: " + loopNames[Prefs.autoLoop]
+        }
         switchRow("Keep screen on", Prefs.keepScreenOn) {
             Prefs.keepScreenOn = it
             applyKeepScreenOn()

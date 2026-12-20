@@ -114,6 +114,16 @@
                 android:layout_marginStart="2dp"
                 android:layout_weight="1"
                 android:text="SYNC" />
+
+            <Button
+                android:id="@+id/btnStart"
+                style="@style/DJButton"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="4dp"
+                android:layout_weight="0.55"
+                android:text="|&lt;"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -184,7 +194,7 @@
                 android:layout_height="match_parent"
                 android:layout_marginEnd="2dp"
                 android:layout_weight="1"
-                android:text="CUES"
+                android:text="HOT CUE"
                 android:textSize="9sp" />
 
             <Button
@@ -195,7 +205,7 @@
                 android:layout_marginStart="2dp"
                 android:layout_marginEnd="2dp"
                 android:layout_weight="1"
-                android:text="LOOPS"
+                android:text="PAD FX"
                 android:textSize="9sp" />
 
             <Button
@@ -206,7 +216,7 @@
                 android:layout_marginStart="2dp"
                 android:layout_marginEnd="2dp"
                 android:layout_weight="1"
-                android:text="JUMP"
+                android:text="SCRATCH"
                 android:textSize="9sp" />
 
             <Button
@@ -312,13 +322,7 @@
         </LinearLayout>
         </LinearLayout>
 
-        <com.ardi.djbasic.ui.PlatterView
-            android:id="@+id/platter"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_marginTop="3dp"
-            android:layout_weight="1"
-            android:visibility="gone" />
+
     </LinearLayout>
 
     <LinearLayout
@@ -357,6 +361,15 @@
             android:layout_height="24dp"
             android:layout_marginTop="3dp"
             android:text="KEY" />
+
+        <Button
+            android:id="@+id/btnStem"
+            style="@style/DJSmall"
+            android:layout_width="match_parent"
+            android:layout_height="24dp"
+            android:layout_marginTop="3dp"
+            android:text="STEM"
+            android:textSize="8sp" />
     </LinearLayout>
 
 </LinearLayout>

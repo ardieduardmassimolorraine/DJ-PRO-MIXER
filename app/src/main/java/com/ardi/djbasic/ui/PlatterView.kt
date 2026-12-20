@@ -56,6 +56,9 @@ class PlatterView @JvmOverloads constructor(
     private var lastAngle = 0f
     private var accum = 0f
     private var lastSeek = 0L
+    private var scratching = false
+    private var baseMs = 0.0
+    private var total = 0f
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -99,6 +102,9 @@ class PlatterView @JvmOverloads constructor(
                 parent?.requestDisallowInterceptTouchEvent(true)
                 lastAngle = angleOf(e.x, e.y)
                 accum = 0f
+                total = 0f
+                baseMs = d.positionMs.toDouble()
+                scratching = d.scratchBegin()
             }
 
             MotionEvent.ACTION_MOVE -> {
@@ -107,7 +113,11 @@ class PlatterView @JvmOverloads constructor(
                 if (da > 180f) da -= 360f
                 if (da < -180f) da += 360f
                 lastAngle = a
-                if (d.isPlaying) {
+                if (scratching) {
+                    // one turn per 1.8 s, like a 33 1/3 rpm record
+                    total += da
+                    d.scratchTo(baseMs + total * 5.0)
+                } else if (d.isPlaying) {
                     d.jog((da * 3f).toInt().coerceIn(-64, 64))
                 } else {
                     accum += da
@@ -121,7 +131,12 @@ class PlatterView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (!d.isPlaying && accum != 0f) d.seekBy((accum * 5f).toLong())
+                if (scratching) {
+                    d.scratchEnd()
+                    scratching = false
+                } else if (!d.isPlaying && accum != 0f) {
+                    d.seekBy((accum * 5f).toLong())
+                }
                 accum = 0f
             }
         }

@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
@@ -12,8 +13,12 @@ import android.widget.Toast
 import com.ardi.djbasic.databinding.ViewDeckBinding
 import com.ardi.djbasic.databinding.ViewStripBinding
 import com.ardi.djbasic.ui.WaveformView
+import com.ardi.djbasic.audio.FxBank
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.sin
 
 /**
  * Wires one deck's panel and its mixer channel strip to a [Deck].
@@ -37,10 +42,35 @@ class DeckController(
     private val handler = Handler(Looper.getMainLooper())
     private val pads: List<Button> = listOf(ui.pad0, ui.pad1, ui.pad2, ui.pad3, ui.pad4, ui.pad5, ui.pad6, ui.pad7)
     private val modes: List<Button> = listOf(ui.modeCue, ui.modeLoop, ui.modeJump, ui.modeSample)
-    private val loopBeats = doubleArrayOf(0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0)
-    private val loopNames = arrayOf("1/8", "1/4", "1/2", "1", "2", "4", "8", "16")
-    private val jumpBeats = intArrayOf(-8, -4, -2, -1, 1, 2, 4, 8)
-    private val jumpNames = arrayOf("-8", "-4", "-2", "-1", "+1", "+2", "+4", "+8")
+    // pad FX: effect ids from FxBank.NAMES held while the pad is down
+    private val padFxIds = intArrayOf(0, 1, 2, 4, 5, 6, 7, 8)
+
+    // scripted scratches: name, period in beats, swing in ms, shape (0 sine, 1 saw up, 2 saw down, 3 square)
+    private val scratchNames = arrayOf("BABY", "FAST", "SLOW", "WIDE", "CHIRP", "FLARE", "DRAG", "STUT")
+    private val scratchPeriod = doubleArrayOf(0.5, 0.25, 1.0, 1.0, 0.5, 0.125, 1.0, 0.125)
+    private val scratchAmp = doubleArrayOf(130.0, 90.0, 260.0, 480.0, 200.0, 60.0, 300.0, 110.0)
+    private val scratchShape = intArrayOf(0, 0, 0, 0, 1, 0, 2, 3)
+    private var scratchPad = -1
+    private var scratchStart = 0L
+    private var scratchBase = 0.0
+    private var fromSync = false
+    private val scratchTick = object : Runnable {
+        override fun run() {
+            val i = scratchPad
+            if (i < 0) return
+            val period = beatLen() * scratchPeriod[i]
+            val t = (SystemClock.uptimeMillis() - scratchStart) / period
+            val ph = t - floor(t)
+            val x = when (scratchShape[i]) {
+                0 -> sin(2.0 * PI * ph)
+                1 -> 2.0 * ph - 1.0
+                2 -> 1.0 - 2.0 * ph
+                else -> if (ph < 0.5) 1.0 else -1.0
+            }
+            deck.scratchTo(scratchBase + scratchAmp[i] * x)
+            handler.postDelayed(this, 8L)
+        }
+    }
 
     private var padMode = 0
     private var previewPad = -1
@@ -86,7 +116,14 @@ class DeckController(
 
         // transport
         ui.btnLoad.setOnClickListener { onLoadRequested() }
-        ui.btnPlay.setOnClickListener { deck.togglePlay() }
+        ui.btnPlay.setOnClickListener { deck.playPressed(other()) }
+        ui.btnStart.setOnClickListener { deck.toStart() }
+        ui.btnStem.setOnClickListener { cycleStem() }
+        ui.bpm.setOnClickListener { toast(deck.cycleBpmFix()) }
+        ui.bpm.setOnLongClickListener {
+            toast(deck.setGridHere())
+            true
+        }
         ui.btnSync.setOnClickListener { syncPressed() }
         ui.btnCue.setOnTouchListener { _, e ->
             when (e.actionMasked) {
@@ -122,17 +159,19 @@ class DeckController(
             }
         }
 
-        ui.platter.deck = deck
-        ui.platter.accent = accent
-        ui.platter.label = letter
-
         updateRangeLabel()
         setTempoFader(0.5f, true, true)
     }
 
-    fun setDiscs(on: Boolean) {
-        ui.platter.visibility = if (on) View.VISIBLE else View.GONE
-        ui.padRows.visibility = if (on) View.GONE else View.VISIBLE
+    private fun toast(msg: String) {
+        Toast.makeText(ui.root.context, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun cycleStem() {
+        val names = arrayOf("STEM", "NO VOX", "VOX", "BASS")
+        val m = deck.cycleStem()
+        ui.btnStem.text = names[m]
+        setActive(ui.btnStem, m != 0)
     }
 
     private fun cycleRange() {
@@ -142,13 +181,17 @@ class DeckController(
     }
 
     private fun setPadMode(i: Int) {
+        deck.setPadFx(-1)
+        stopScratchPad()
         padMode = i
         shownPadsKey = -1L
     }
 
     /** Make every control of this deck learnable by MIDI. [p] is the id prefix, [name] the label. */
     fun register(l: MidiLearn, p: String, name: String) {
-        l.addButton("$p.play", "$name PLAY", ui.btnPlay) { if (it) deck.togglePlay() }
+        l.addButton("$p.play", "$name PLAY", ui.btnPlay) { if (it) deck.playPressed(other()) }
+        l.addButton("$p.start", "$name BACK TO START", ui.btnStart) { if (it) deck.toStart() }
+        l.addButton("$p.stem", "$name STEM", ui.btnStem) { if (it) cycleStem() }
         l.addButton("$p.cue", "$name CUE", ui.btnCue) { if (it) deck.cuePressed() else deck.cueReleased() }
         l.addButton("$p.sync", "$name SYNC", ui.btnSync) { if (it) syncPressed() }
         l.addButton("$p.load", "$name LOAD", ui.btnLoad) { if (it) onLoadRequested() }
@@ -159,7 +202,7 @@ class DeckController(
         l.addButton("$p.double", "$name LOOP x2", ui.btnDouble) { if (it) deck.doubleLoop() }
         l.addButton("$p.key", "$name KEY LOCK", ui.btnKeylock) { if (it) deck.keylock = !deck.keylock }
         l.addButton("$p.range", "$name TEMPO RANGE", ui.btnRange) { if (it) cycleRange() }
-        val modeNames = arrayOf("CUES", "LOOPS", "JUMP", "SAMPLER")
+        val modeNames = arrayOf("HOT CUE", "PAD FX", "SCRATCH", "SAMPLER")
         modes.forEachIndexed { i, b ->
             l.addButton("$p.mode$i", "$name PADS: ${modeNames[i]}", b) { if (it) setPadMode(i) }
         }
@@ -180,6 +223,7 @@ class DeckController(
 
     /** fader: 1 = top. Top is slower (-), bottom is faster (+), like a real pitch fader. */
     fun setTempoFader(fader: Float, updateView: Boolean, snap: Boolean) {
+        if (!fromSync) deck.syncLocked = false
         var v = fader.coerceIn(0f, 1f)
         if (snap && abs(v - 0.5f) < 0.01f) v = 0.5f
         tempoFader = v
@@ -226,23 +270,50 @@ class DeckController(
         val pct = deck.syncPercentFor(o)
         if (pct == null) {
             val msg = if (deck.analyzing || o.analyzing) "Still analyzing - try again in a moment" else "SYNC needs a BPM on both decks"
-            Toast.makeText(ui.root.context, msg, Toast.LENGTH_SHORT).show()
+            toast(msg)
             return
         }
         while (abs(pct) > ranges[rangeIndex] && rangeIndex < ranges.size - 1) rangeIndex++
         updateRangeLabel()
         val v = (0.5f - pct / (2f * ranges[rangeIndex])).coerceIn(0f, 1f)
+        fromSync = true
         setTempoFader(v, true, false)
+        fromSync = false
+        deck.syncLocked = true
         deck.alignPhaseTo(o)
+        if (abs(pct) > 12f) toast("Big tempo change. If a BPM looks wrong, tap it to fix double / half.")
     }
 
     fun padEvent(i: Int, down: Boolean) {
         if (i !in 0..7) return
         when (padMode) {
             0 -> hotCuePad(i, down)
-            1 -> if (down) loopPad(i)
-            2 -> if (down) deck.seekBy((jumpBeats[i] * beatLen()).toLong())
+            1 -> deck.setPadFx(if (down) padFxIds[i] else -1)
+            2 -> scratchPadEvent(i, down)
             3 -> if (down) sampler.play(i)
+        }
+    }
+
+    private fun scratchPadEvent(i: Int, down: Boolean) {
+        if (down) {
+            if (deck.scratchBegin()) {
+                scratchPad = i
+                scratchStart = SystemClock.uptimeMillis()
+                scratchBase = deck.positionMs.toDouble()
+                handler.post(scratchTick)
+            } else {
+                toast("Getting the scratch audio ready - press again in a second")
+            }
+        } else if (scratchPad == i) {
+            stopScratchPad()
+        }
+    }
+
+    private fun stopScratchPad() {
+        if (scratchPad >= 0) {
+            scratchPad = -1
+            handler.removeCallbacks(scratchTick)
+            deck.scratchEnd()
         }
     }
 
@@ -277,16 +348,11 @@ class DeckController(
         }
     }
 
-    private fun loopPad(i: Int) {
-        val beats = loopBeats[i]
-        if (deck.loopActive && abs(deck.loopBeats() - beats) < 0.01) deck.exitLoop() else deck.autoLoop(beats)
-    }
-
     // ---- per-frame refresh ----------------------------------------------------------------
 
     fun refresh(wave: WaveformView) {
         wave.invalidate()
-        if (ui.platter.visibility == View.VISIBLE) ui.platter.invalidate()
+        if (padMode == 2) deck.scratchWarm()
 
         if (deck.trackName != shownTrack) {
             shownTrack = deck.trackName
@@ -362,14 +428,13 @@ class DeckController(
                 }
 
                 1 -> {
-                    b.text = loopNames[i]
-                    val on = deck.loopActive && abs(deck.loopBeats() - loopBeats[i]) < 0.01
-                    paint(b, if (on) Color.parseColor("#3CE08A") else 0, if (on) Color.parseColor("#0B0D12") else Color.parseColor("#EAF0FF"))
+                    b.text = FxBank.NAMES[padFxIds[i]]
+                    paint(b, 0, Color.parseColor("#FFB84D"))
                 }
 
                 2 -> {
-                    b.text = jumpNames[i]
-                    paint(b, 0, Color.parseColor("#EAF0FF"))
+                    b.text = scratchNames[i]
+                    paint(b, 0, Color.parseColor("#3CE08A"))
                 }
 
                 else -> {

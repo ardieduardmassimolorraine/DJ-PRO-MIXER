@@ -21,6 +21,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.ardi.djbasic.audio.Analyzer
 import com.ardi.djbasic.audio.DjFxProcessor
 import com.ardi.djbasic.audio.FxBank
+import com.ardi.djbasic.audio.ScratchEngine
 import com.ardi.djbasic.audio.TrackInfo
 import kotlin.math.abs
 import kotlin.math.floor
@@ -33,6 +34,7 @@ class Deck(context: Context, private val monitor: Monitor, private val index: In
 
     private val app = context.applicationContext
     val fx = DjFxProcessor()
+    private val scratch = ScratchEngine(context.applicationContext)
     var onError: ((String) -> Unit)? = null
 
     private val handler = Handler(Looper.getMainLooper())
@@ -54,6 +56,16 @@ class Deck(context: Context, private val monitor: Monitor, private val index: In
     @Volatile
     var tempoPercent = 0f
         private set
+
+    /** True after SYNC: PLAY then starts on the other deck's next beat. */
+    var syncLocked = false
+
+    var scratching = false
+        private set
+    private var scratchWasPlaying = false
+    private var pendingStart: Runnable? = null
+    private var rawInfo: TrackInfo? = null
+    private var deviceInfo: AudioDeviceInfo? = null
 
     /** 8 hot cues, -1 = empty. */
     val cues = LongArray(8) { -1L }
@@ -102,7 +114,8 @@ class Deck(context: Context, private val monitor: Monitor, private val index: In
 
     val isPlaying: Boolean get() = player.playWhenReady
 
-    val positionMs: Long get() = player.currentPosition.coerceAtLeast(0L)
+    val positionMs: Long
+        get() = if (scratching) scratch.currentMs().toLong().coerceAtLeast(0L) else player.currentPosition.coerceAtLeast(0L)
 
     val durationMs: Long
         get() {
@@ -161,6 +174,10 @@ class Deck(context: Context, private val monitor: Monitor, private val index: In
 
     fun load(uri: Uri, name: String) {
         cuePreview = false
+        cancelPendingStart()
+        syncLocked = false
+        scratch.invalidate()
+        fx.padFx = -1
         exitLoop()
         loopStartMs = -1L
         loopEndMs = -1L
@@ -178,7 +195,7 @@ class Deck(context: Context, private val monitor: Monitor, private val index: In
         applyVolume()
         Analyzer.analyze(app, uri, false) { result ->
             if (this.uri == uri) {
-                info = result
+                info = applyFixes(result)
                 analyzing = false
             }
         }
@@ -197,7 +214,51 @@ class Deck(context: Context, private val monitor: Monitor, private val index: In
     fun togglePlay() {
         if (!hasTrack) return
         cuePreview = false
+        cancelPendingStart()
         if (player.playWhenReady) pause() else play()
+    }
+
+    private fun cancelPendingStart() {
+        pendingStart?.let { handler.removeCallbacks(it) }
+        pendingStart = null
+    }
+
+    /**
+     * PLAY button. After SYNC, and while the other deck plays, the start is snapped to the beat and
+     * delayed until the other deck's next beat, so the two come in together.
+     */
+    fun playPressed(other: Deck) {
+        if (!hasTrack) return
+        cuePreview = false
+        cancelPendingStart()
+        if (player.playWhenReady) {
+            pause()
+            return
+        }
+        val mine = info
+        val theirs = other.info
+        if (!syncLocked || !other.isPlaying || mine == null || theirs == null || beatMs <= 0.0 || other.beatMs <= 0.0) {
+            play()
+            return
+        }
+        val k = Math.round((positionMs - mine.firstBeatMs) / beatMs)
+        player.seekTo(max(0L, (mine.firstBeatMs + k * beatMs).roundToLong()))
+        val mp = (other.positionMs - theirs.firstBeatMs) / other.beatMs
+        val frac = mp - floor(mp)
+        val beatReal = other.beatMs / other.speed
+        var wait = (1.0 - frac) * beatReal - START_LATENCY_MS
+        if (wait < 0.0) wait += beatReal
+        val r = Runnable {
+            pendingStart = null
+            play()
+        }
+        pendingStart = r
+        handler.postDelayed(r, wait.toLong())
+    }
+
+    fun toStart() {
+        cancelPendingStart()
+        seekTo(0L)
     }
 
     /** CDJ-style cue: paused -> set cue here and preview while held; playing -> jump back to cue and pause. */
@@ -331,7 +392,7 @@ class Deck(context: Context, private val monitor: Monitor, private val index: In
         when {
             loopActive -> exitLoop()
             hasLoop -> reloop()
-            else -> autoLoop(4.0)
+            else -> autoLoop(Prefs.autoLoopBeats)
         }
     }
 
@@ -394,12 +455,18 @@ class Deck(context: Context, private val monitor: Monitor, private val index: In
         return ((ratio - 1f) * 100f).coerceIn(-50f, 50f)
     }
 
-    /** Move this deck so its beats land on [master]'s beats. */
+    /**
+     * Move this deck so its beats land on [master]'s beats. Only while both are playing: a paused
+     * deck keeps its place and just takes the tempo. The seek gap is compensated, so the beats meet
+     * when the sound comes back rather than when the seek was asked for.
+     */
     fun alignPhaseTo(master: Deck) {
         val mine = info ?: return
         val theirs = master.info ?: return
         if (beatMs <= 0.0 || master.beatMs <= 0.0) return
-        val mp = (master.positionMs - theirs.firstBeatMs) / master.beatMs
+        if (!player.playWhenReady || !master.isPlaying) return
+        var mp = (master.positionMs - theirs.firstBeatMs) / master.beatMs
+        mp += SEEK_LATENCY_MS * master.speed / master.beatMs
         val mFrac = mp - floor(mp)
         val my = (positionMs - mine.firstBeatMs) / beatMs
         val myFrac = my - floor(my)
@@ -407,6 +474,106 @@ class Deck(context: Context, private val monitor: Monitor, private val index: In
         if (d > 0.5) d -= 1.0
         if (d < -0.5) d += 1.0
         seekTo((positionMs - d * beatMs).roundToLong())
+    }
+
+    // ---- BPM and grid corrections ---------------------------------------------------------------
+
+    private fun fixKey(): String = Integer.toHexString(uri.toString().hashCode())
+
+    private fun applyFixes(r: TrackInfo?): TrackInfo? {
+        if (r == null) return null
+        rawInfo = r
+        val sp = app.getSharedPreferences("bpmfix", Context.MODE_PRIVATE)
+        val k = fixKey()
+        val mult = sp.getFloat("m_$k", 1f)
+        val first = sp.getFloat("g_$k", Float.NaN)
+        val bpm = if (r.bpm > 0f) r.bpm * mult else 0f
+        return TrackInfo(bpm, if (first.isNaN()) r.firstBeatMs else first, r.durationMs, r.peaks, r.lows)
+    }
+
+    /** Wrong tempo? Cycle normal -> double -> half. Remembered for this song. */
+    fun cycleBpmFix(): String {
+        val raw = rawInfo ?: return "Still analyzing"
+        if (raw.bpm <= 0f) return "No BPM found for this song"
+        val sp = app.getSharedPreferences("bpmfix", Context.MODE_PRIVATE)
+        val k = fixKey()
+        val cur = sp.getFloat("m_$k", 1f)
+        val next = when {
+            cur == 1f -> 2f
+            cur == 2f -> 0.5f
+            else -> 1f
+        }
+        sp.edit().putFloat("m_$k", next).apply()
+        val old = info ?: raw
+        info = TrackInfo(raw.bpm * next, old.firstBeatMs, raw.durationMs, raw.peaks, raw.lows)
+        return "BPM " + (if (next == 1f) "as detected" else if (next == 2f) "doubled" else "halved")
+    }
+
+    /** Declare the current position to be on a beat (fixes a grid that is off). */
+    fun setGridHere(): String {
+        val i = info ?: return "Still analyzing"
+        val raw = rawInfo ?: i
+        val pos = positionMs.toFloat()
+        app.getSharedPreferences("bpmfix", Context.MODE_PRIVATE).edit().putFloat("g_" + fixKey(), pos).apply()
+        info = TrackInfo(i.bpm, pos, raw.durationMs, raw.peaks, raw.lows)
+        return "Beat grid set at this point"
+    }
+
+    // ---- pad FX, vocal modes ----------------------------------------------------------------
+
+    fun setPadFx(id: Int) {
+        fx.padFx = id
+    }
+
+    /** OFF -> REDUCE VOCALS -> VOCALS -> BASS. Returns the new mode. */
+    fun cycleStem(): Int {
+        fx.stem = (fx.stem + 1) % 4
+        return fx.stem
+    }
+
+    // ---- scratching ---------------------------------------------------------------------------
+
+    private fun scratchGain(): Float = (channel * channel * crossGain * master).coerceIn(0f, 1f)
+
+    /** Keep a decoded window ready around the playhead so scratching starts instantly. */
+    fun scratchWarm() {
+        val u = uri ?: return
+        if (!hasTrack || scratch.isPreparing || scratching) return
+        val ahead = if (player.playWhenReady) 2500L else 0L
+        if (!scratch.covers(u, positionMs + ahead)) scratch.prepare(u, positionMs + ahead)
+    }
+
+    /** Touch the record: stop the player and take over with the scratch engine. False = not ready yet. */
+    fun scratchBegin(): Boolean {
+        val u = uri ?: return false
+        if (!hasTrack || scratching) return scratching
+        if (!scratch.covers(u, positionMs)) {
+            scratchWarm()
+            return false
+        }
+        cancelPendingStart()
+        scratchWasPlaying = player.playWhenReady
+        player.pause()
+        scratch.gain = scratchGain()
+        scratch.device = deviceInfo
+        scratch.begin(positionMs.toDouble())
+        scratching = true
+        return true
+    }
+
+    fun scratchTo(ms: Double) {
+        if (!scratching) return
+        scratch.gain = scratchGain()
+        scratch.setTarget(ms)
+    }
+
+    /** Let go of the record: the player picks up from where it ended up. */
+    fun scratchEnd() {
+        if (!scratching) return
+        val p = scratch.end()
+        scratching = false
+        seekTo(p.toLong())
+        if (scratchWasPlaying) player.play()
     }
 
     /** Jog wheel: pitch-bend while playing, fine search while paused. delta is signed. */
@@ -433,12 +600,14 @@ class Deck(context: Context, private val monitor: Monitor, private val index: In
 
     /** Pick where this deck's sound goes (phone speaker, USB audio, headphones). null = automatic. */
     fun setOutputDevice(device: AudioDeviceInfo?) {
+        deviceInfo = device
         player.setPreferredAudioDevice(device)
     }
 
     fun release() {
         handler.removeCallbacksAndMessages(null)
         loopMessage?.cancel()
+        scratch.release()
         player.release()
     }
 
@@ -476,4 +645,9 @@ class Deck(context: Context, private val monitor: Monitor, private val index: In
 
     @Suppress("unused")
     private fun near(a: Float, b: Float) = abs(a - b) < 0.001f
+
+    companion object {
+        private const val SEEK_LATENCY_MS = 55.0
+        private const val START_LATENCY_MS = 35.0
+    }
 }

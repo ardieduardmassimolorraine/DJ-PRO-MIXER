@@ -56,6 +56,14 @@ class DjFxProcessor : BaseAudioProcessor() {
     @Volatile
     var bpmSource: (() -> Float)? = null
 
+    /** Pad FX: effect id held by a pad on this deck, or -1. Uses the extra fourth slot. */
+    @Volatile
+    var padFx = -1
+
+    /** Vocal tricks: 0 off, 1 reduce vocals, 2 vocals only, 3 bass only. Not real stems. */
+    @Volatile
+    var stem = 0
+
     /** Peak of the last processed buffer, 0..1. */
     @Volatile
     var level = 0f
@@ -80,11 +88,18 @@ class DjFxProcessor : BaseAudioProcessor() {
     private var curR = 0f
     private var fadeLeft = 0
 
-    private val slots = arrayOfNulls<BeatEffect>(FxBank.SLOTS)
-    private val slotId = IntArray(FxBank.SLOTS) { -1 }
-    private val wasOn = BooleanArray(FxBank.SLOTS)
-    private val isOn = BooleanArray(FxBank.SLOTS)
-    private val tail = IntArray(FxBank.SLOTS)
+    private val total = FxBank.SLOTS + 1
+    private val slots = arrayOfNulls<BeatEffect>(total)
+    private val slotId = IntArray(total) { -1 }
+    private val wasOn = BooleanArray(total)
+    private val isOn = BooleanArray(total)
+    private val tail = IntArray(total)
+
+    private val stLow = Biquad()
+    private val stHigh = Biquad()
+    private val stVoiceHp = Biquad()
+    private val stVoiceLp = Biquad()
+    private var stemSet = -1
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.channelCount !in 1..2) {
@@ -109,6 +124,11 @@ class DjFxProcessor : BaseAudioProcessor() {
         midF.reset()
         highF.reset()
         filt.reset()
+        stLow.reset()
+        stHigh.reset()
+        stVoiceHp.reset()
+        stVoiceLp.reset()
+        stemSet = -1
         cLow = Float.NaN
         cMid = Float.NaN
         cHigh = Float.NaN
@@ -171,7 +191,7 @@ class DjFxProcessor : BaseAudioProcessor() {
         }
     }
 
-    /** Create / start / stop the Beat FX slots for this buffer. */
+    /** Create / start / stop the Beat FX slots (and the pad FX slot) for this buffer. */
     private fun prepareSlots(bk: FxBank) {
         val bpm = bpmSource?.invoke() ?: 0f
         val beatMs = 60000.0 / (if (bpm > 40f) bpm.toDouble() else 120.0)
@@ -179,8 +199,14 @@ class DjFxProcessor : BaseAudioProcessor() {
         val period = beatMs * FxBank.BEAT_VALUES[idx]
         val assigned = (bk.assignMask and deckBit) != 0
         val mask = bk.onMask
-        for (s in 0 until FxBank.SLOTS) {
-            val want = bk.effect[s]
+        val pad = padFx
+        for (s in 0 until total) {
+            val pads = s == FxBank.SLOTS
+            val want = if (pads) (if (pad >= 0) pad else slotId[s]) else bk.effect[s]
+            if (want < 0) {
+                isOn[s] = false
+                continue
+            }
             var e = slots[s]
             if (e == null || slotId[s] != want) {
                 e = FxBank.create(want, rate)
@@ -189,7 +215,7 @@ class DjFxProcessor : BaseAudioProcessor() {
                 wasOn[s] = false
                 tail[s] = 0
             }
-            val on = assigned && ((mask shr s) and 1) == 1
+            val on = if (pads) pad >= 0 else (assigned && ((mask shr s) and 1) == 1)
             if (on && !wasOn[s]) {
                 e.start()
                 tail[s] = 0
@@ -200,8 +226,18 @@ class DjFxProcessor : BaseAudioProcessor() {
             }
             wasOn[s] = on
             isOn[s] = on
-            e.setParams(bk.level, period)
+            if (pads) e.setParams(0.85f, beatMs * 0.5) else e.setParams(bk.level, period)
         }
+    }
+
+    private fun updateStem() {
+        val m = stem
+        if (m == stemSet) return
+        stemSet = m
+        stLow.lowpass(rate, 150.0, 0.707)
+        stHigh.highpass(rate, 150.0, 0.707)
+        stVoiceHp.highpass(rate, 220.0, 0.707)
+        stVoiceLp.lowpass(rate, 4800.0, 0.707)
     }
 
     private fun softClip(x: Float): Float {
@@ -223,6 +259,8 @@ class DjFxProcessor : BaseAudioProcessor() {
         }
         val out = replaceOutputBuffer(frames * 4)
         updateCoefficients()
+        updateStem()
+        val stemMode = stem
 
         val gain = 10.0.pow(gainDb / 20.0).toFloat()
         val rv = reverb
@@ -250,6 +288,32 @@ class DjFxProcessor : BaseAudioProcessor() {
             p += frameBytes
             l *= gain
             r *= gain
+            if (stemMode != 0) {
+                when (stemMode) {
+                    1 -> {
+                        // reduce what sits in the centre above the bass: vocals, snare top
+                        val lo0 = stLow.process(l, 0)
+                        val lo1 = stLow.process(r, 1)
+                        val h0 = stHigh.process(l, 0)
+                        val h1 = stHigh.process(r, 1)
+                        val c = (h0 + h1) * 0.5f
+                        l = lo0 + h0 - 0.85f * c
+                        r = lo1 + h1 - 0.85f * c
+                    }
+
+                    2 -> {
+                        // keep the centre band where voices live
+                        val v = stVoiceLp.process(stVoiceHp.process((l + r) * 0.5f, 0), 0) * 1.6f
+                        l = v
+                        r = v
+                    }
+
+                    else -> {
+                        l = stLow.process(l, 0)
+                        r = stLow.process(r, 1)
+                    }
+                }
+            }
             if (eqOn) {
                 l = highF.process(midF.process(lowF.process(l, 0), 0), 0)
                 r = highF.process(midF.process(lowF.process(r, 1), 1), 1)
@@ -258,7 +322,7 @@ class DjFxProcessor : BaseAudioProcessor() {
                 l = filt.process(l, 0)
                 r = filt.process(r, 1)
             }
-            for (s in 0 until FxBank.SLOTS) {
+            for (s in 0 until total) {
                 val e = slots[s] ?: continue
                 if (isOn[s]) {
                     e.inGain = 1f

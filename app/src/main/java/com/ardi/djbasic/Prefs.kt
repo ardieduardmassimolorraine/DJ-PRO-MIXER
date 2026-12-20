@@ -61,6 +61,35 @@ object Prefs {
             sp?.edit()?.putFloat("hpVol", v)?.apply()
         }
 
+    /** 0 = classic mixer, 1 = big waveforms, 2 = big discs. */
+    var theme: Int
+        get() = int("theme", 0)
+        set(v) {
+            sp?.edit()?.putInt("theme", v)?.apply()
+        }
+
+    /** Index into the auto-loop lengths: 1/2, 1, 2, 4, 8, 16 beats. */
+    var autoLoop: Int
+        get() = int("autoLoop", 3)
+        set(v) {
+            sp?.edit()?.putInt("autoLoop", v)?.apply()
+        }
+
+    val autoLoopBeats: Double get() = doubleArrayOf(0.5, 1.0, 2.0, 4.0, 8.0, 16.0)[autoLoop.coerceIn(0, 5)]
+
+    /** Library source: "all" or a folder tree URI. */
+    var libSource: String
+        get() = sp?.getString("libSource", "all") ?: "all"
+        set(v) {
+            sp?.edit()?.putString("libSource", v)?.apply()
+        }
+
+    var folders: List<String>
+        get() = (sp?.getString("folders", "") ?: "").split('\n').filter { it.isNotBlank() }
+        set(v) {
+            sp?.edit()?.putString("folders", v.joinToString("\n"))?.apply()
+        }
+
     val zoomMs: Float get() = when (zoom) {
         0 -> 4000f
         2 -> 12000f

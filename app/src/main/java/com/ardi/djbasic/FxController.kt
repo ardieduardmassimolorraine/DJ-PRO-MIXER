@@ -44,9 +44,9 @@ class FxController(
 
         for (s in 0 until FxBank.SLOTS) {
             on[s].setOnClickListener { toggle(s) }
-            sel[s].setOnClickListener { cycle(s, 1) }
+            sel[s].setOnClickListener { choose(s) }
             sel[s].setOnLongClickListener {
-                choose(s)
+                cycle(s, 1)
                 true
             }
         }
