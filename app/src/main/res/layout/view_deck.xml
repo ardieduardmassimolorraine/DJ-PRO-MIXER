@@ -361,15 +361,6 @@
             android:layout_height="24dp"
             android:layout_marginTop="3dp"
             android:text="KEY" />
-
-        <Button
-            android:id="@+id/btnStem"
-            style="@style/DJSmall"
-            android:layout_width="match_parent"
-            android:layout_height="24dp"
-            android:layout_marginTop="3dp"
-            android:text="STEM"
-            android:textSize="8sp" />
     </LinearLayout>
 
 </LinearLayout>

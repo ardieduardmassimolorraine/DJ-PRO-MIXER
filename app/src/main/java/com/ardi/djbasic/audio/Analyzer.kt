@@ -13,6 +13,7 @@ import java.io.DataOutputStream
 import java.io.File
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
@@ -42,6 +43,9 @@ object Analyzer {
     @Volatile
     var cancelBatch = false
 
+    /** Number of analyses queued or running. Other background decoding waits while this is above 0. */
+    val pending = AtomicInteger(0)
+
     private fun key(uri: Uri): String = Integer.toHexString(uri.toString().hashCode())
 
     fun cachedBpm(context: Context, uri: Uri): Float =
@@ -51,8 +55,10 @@ object Analyzer {
     fun analyze(context: Context, uri: Uri, batch: Boolean, done: (TrackInfo?) -> Unit) {
         val app = context.applicationContext
         val pool = if (batch) batchPool else interactivePool
+        pending.incrementAndGet()
         pool.execute {
             if (batch && cancelBatch) {
+                pending.decrementAndGet()
                 main.post { done(null) }
                 return@execute
             }
@@ -60,6 +66,8 @@ object Analyzer {
                 loadOrAnalyze(app, uri)
             } catch (t: Throwable) {
                 null
+            } finally {
+                pending.decrementAndGet()
             }
             main.post { done(info) }
         }

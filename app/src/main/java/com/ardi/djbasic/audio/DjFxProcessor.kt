@@ -60,9 +60,6 @@ class DjFxProcessor : BaseAudioProcessor() {
     @Volatile
     var padFx = -1
 
-    /** Vocal tricks: 0 off, 1 reduce vocals, 2 vocals only, 3 bass only. Not real stems. */
-    @Volatile
-    var stem = 0
 
     /** Peak of the last processed buffer, 0..1. */
     @Volatile
@@ -95,11 +92,6 @@ class DjFxProcessor : BaseAudioProcessor() {
     private val isOn = BooleanArray(total)
     private val tail = IntArray(total)
 
-    private val stLow = Biquad()
-    private val stHigh = Biquad()
-    private val stVoiceHp = Biquad()
-    private val stVoiceLp = Biquad()
-    private var stemSet = -1
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.channelCount !in 1..2) {
@@ -124,11 +116,6 @@ class DjFxProcessor : BaseAudioProcessor() {
         midF.reset()
         highF.reset()
         filt.reset()
-        stLow.reset()
-        stHigh.reset()
-        stVoiceHp.reset()
-        stVoiceLp.reset()
-        stemSet = -1
         cLow = Float.NaN
         cMid = Float.NaN
         cHigh = Float.NaN
@@ -230,16 +217,6 @@ class DjFxProcessor : BaseAudioProcessor() {
         }
     }
 
-    private fun updateStem() {
-        val m = stem
-        if (m == stemSet) return
-        stemSet = m
-        stLow.lowpass(rate, 150.0, 0.707)
-        stHigh.highpass(rate, 150.0, 0.707)
-        stVoiceHp.highpass(rate, 220.0, 0.707)
-        stVoiceLp.lowpass(rate, 4800.0, 0.707)
-    }
-
     private fun softClip(x: Float): Float {
         val a = abs(x)
         if (a <= 0.95f) return x
@@ -259,8 +236,6 @@ class DjFxProcessor : BaseAudioProcessor() {
         }
         val out = replaceOutputBuffer(frames * 4)
         updateCoefficients()
-        updateStem()
-        val stemMode = stem
 
         val gain = 10.0.pow(gainDb / 20.0).toFloat()
         val rv = reverb
@@ -288,32 +263,6 @@ class DjFxProcessor : BaseAudioProcessor() {
             p += frameBytes
             l *= gain
             r *= gain
-            if (stemMode != 0) {
-                when (stemMode) {
-                    1 -> {
-                        // reduce what sits in the centre above the bass: vocals, snare top
-                        val lo0 = stLow.process(l, 0)
-                        val lo1 = stLow.process(r, 1)
-                        val h0 = stHigh.process(l, 0)
-                        val h1 = stHigh.process(r, 1)
-                        val c = (h0 + h1) * 0.5f
-                        l = lo0 + h0 - 0.85f * c
-                        r = lo1 + h1 - 0.85f * c
-                    }
-
-                    2 -> {
-                        // keep the centre band where voices live
-                        val v = stVoiceLp.process(stVoiceHp.process((l + r) * 0.5f, 0), 0) * 1.6f
-                        l = v
-                        r = v
-                    }
-
-                    else -> {
-                        l = stLow.process(l, 0)
-                        r = stLow.process(r, 1)
-                    }
-                }
-            }
             if (eqOn) {
                 l = highF.process(midF.process(lowF.process(l, 0), 0), 0)
                 r = highF.process(midF.process(lowF.process(r, 1), 1), 1)

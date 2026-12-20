@@ -10,6 +10,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.Toast
+import com.ardi.djbasic.audio.ScratchEngine
 import com.ardi.djbasic.databinding.ViewDeckBinding
 import com.ardi.djbasic.databinding.ViewStripBinding
 import com.ardi.djbasic.ui.WaveformView
@@ -45,32 +46,14 @@ class DeckController(
     // pad FX: effect ids from FxBank.NAMES held while the pad is down
     private val padFxIds = intArrayOf(0, 1, 2, 4, 5, 6, 7, 8)
 
-    // scripted scratches: name, period in beats, swing in ms, shape (0 sine, 1 saw up, 2 saw down, 3 square)
+    // scripted scratches, played by the scratch engine itself (smooth, on the audio thread)
     private val scratchNames = arrayOf("BABY", "FAST", "SLOW", "WIDE", "CHIRP", "FLARE", "DRAG", "STUT")
-    private val scratchPeriod = doubleArrayOf(0.5, 0.25, 1.0, 1.0, 0.5, 0.125, 1.0, 0.125)
-    private val scratchAmp = doubleArrayOf(130.0, 90.0, 260.0, 480.0, 200.0, 60.0, 300.0, 110.0)
-    private val scratchShape = intArrayOf(0, 0, 0, 0, 1, 0, 2, 3)
+    private val scratchPeriod = doubleArrayOf(0.5, 0.25, 1.0, 1.0, 0.5, 0.5, 1.0, 0.25)
+    private val scratchAmp = doubleArrayOf(150.0, 90.0, 260.0, 420.0, 220.0, 140.0, 300.0, 70.0)
+    private val scratchShape = intArrayOf(0, 0, 0, 0, 1, 0, 2, 0)
+    private val scratchGate = intArrayOf(0, 0, 0, 0, 1, 3, 2, 3)
     private var scratchPad = -1
-    private var scratchStart = 0L
-    private var scratchBase = 0.0
     private var fromSync = false
-    private val scratchTick = object : Runnable {
-        override fun run() {
-            val i = scratchPad
-            if (i < 0) return
-            val period = beatLen() * scratchPeriod[i]
-            val t = (SystemClock.uptimeMillis() - scratchStart) / period
-            val ph = t - floor(t)
-            val x = when (scratchShape[i]) {
-                0 -> sin(2.0 * PI * ph)
-                1 -> 2.0 * ph - 1.0
-                2 -> 1.0 - 2.0 * ph
-                else -> if (ph < 0.5) 1.0 else -1.0
-            }
-            deck.scratchTo(scratchBase + scratchAmp[i] * x)
-            handler.postDelayed(this, 8L)
-        }
-    }
 
     private var padMode = 0
     private var previewPad = -1
@@ -118,7 +101,6 @@ class DeckController(
         ui.btnLoad.setOnClickListener { onLoadRequested() }
         ui.btnPlay.setOnClickListener { deck.playPressed(other()) }
         ui.btnStart.setOnClickListener { deck.toStart() }
-        ui.btnStem.setOnClickListener { cycleStem() }
         ui.bpm.setOnClickListener { toast(deck.cycleBpmFix()) }
         ui.bpm.setOnLongClickListener {
             toast(deck.setGridHere())
@@ -167,13 +149,6 @@ class DeckController(
         Toast.makeText(ui.root.context, msg, Toast.LENGTH_SHORT).show()
     }
 
-    private fun cycleStem() {
-        val names = arrayOf("STEM", "NO VOX", "VOX", "BASS")
-        val m = deck.cycleStem()
-        ui.btnStem.text = names[m]
-        setActive(ui.btnStem, m != 0)
-    }
-
     private fun cycleRange() {
         rangeIndex = (rangeIndex + 1) % ranges.size
         updateRangeLabel()
@@ -191,7 +166,6 @@ class DeckController(
     fun register(l: MidiLearn, p: String, name: String) {
         l.addButton("$p.play", "$name PLAY", ui.btnPlay) { if (it) deck.playPressed(other()) }
         l.addButton("$p.start", "$name BACK TO START", ui.btnStart) { if (it) deck.toStart() }
-        l.addButton("$p.stem", "$name STEM", ui.btnStem) { if (it) cycleStem() }
         l.addButton("$p.cue", "$name CUE", ui.btnCue) { if (it) deck.cuePressed() else deck.cueReleased() }
         l.addButton("$p.sync", "$name SYNC", ui.btnSync) { if (it) syncPressed() }
         l.addButton("$p.load", "$name LOAD", ui.btnLoad) { if (it) onLoadRequested() }
@@ -298,9 +272,15 @@ class DeckController(
         if (down) {
             if (deck.scratchBegin()) {
                 scratchPad = i
-                scratchStart = SystemClock.uptimeMillis()
-                scratchBase = deck.positionMs.toDouble()
-                handler.post(scratchTick)
+                deck.scratchScript(
+                    ScratchEngine.Script(
+                        deck.positionMs.toDouble(),
+                        beatLen() * scratchPeriod[i],
+                        scratchAmp[i],
+                        scratchShape[i],
+                        scratchGate[i],
+                    ),
+                )
             } else {
                 toast("Getting the scratch audio ready - press again in a second")
             }
@@ -312,7 +292,6 @@ class DeckController(
     private fun stopScratchPad() {
         if (scratchPad >= 0) {
             scratchPad = -1
-            handler.removeCallbacks(scratchTick)
             deck.scratchEnd()
         }
     }

@@ -176,6 +176,12 @@ class Deck(context: Context, private val monitor: Monitor, private val index: In
         cuePreview = false
         cancelPendingStart()
         syncLocked = false
+        finishScratch?.let { handler.removeCallbacks(it) }
+        finishScratch = null
+        if (scratching) {
+            scratch.end()
+            scratching = false
+        }
         scratch.invalidate()
         fx.padFx = -1
         exitLoop()
@@ -525,12 +531,6 @@ class Deck(context: Context, private val monitor: Monitor, private val index: In
         fx.padFx = id
     }
 
-    /** OFF -> REDUCE VOCALS -> VOCALS -> BASS. Returns the new mode. */
-    fun cycleStem(): Int {
-        fx.stem = (fx.stem + 1) % 4
-        return fx.stem
-    }
-
     // ---- scratching ---------------------------------------------------------------------------
 
     private fun scratchGain(): Float = (channel * channel * crossGain * master).coerceIn(0f, 1f)
@@ -543,37 +543,83 @@ class Deck(context: Context, private val monitor: Monitor, private val index: In
         if (!scratch.covers(u, positionMs + ahead)) scratch.prepare(u, positionMs + ahead)
     }
 
+    private var finishScratch: Runnable? = null
+
     /** Touch the record: stop the player and take over with the scratch engine. False = not ready yet. */
     fun scratchBegin(): Boolean {
         val u = uri ?: return false
-        if (!hasTrack || scratching) return scratching
+        if (!hasTrack) return false
+        if (scratching) {
+            // grabbed again while it was still speeding back up
+            finishScratch?.let {
+                handler.removeCallbacks(it)
+                finishScratch = null
+                scratch.hold()
+            }
+            return true
+        }
         if (!scratch.covers(u, positionMs)) {
             scratchWarm()
             return false
         }
         cancelPendingStart()
         scratchWasPlaying = player.playWhenReady
+        val speed = if (scratchWasPlaying) 1.0 + tempoPercent / 100.0 else 0.0
         player.pause()
         scratch.gain = scratchGain()
         scratch.device = deviceInfo
-        scratch.begin(positionMs.toDouble())
+        scratch.begin(positionMs.toDouble(), speed)
         scratching = true
         return true
     }
 
+    /** The finger moved the record to song position [ms]. */
     fun scratchTo(ms: Double) {
         if (!scratching) return
         scratch.gain = scratchGain()
         scratch.setTarget(ms)
     }
 
-    /** Let go of the record: the player picks up from where it ended up. */
+    /** Finger down and still: the record is held. */
+    fun scratchHold() {
+        if (scratching) scratch.hold()
+    }
+
+    /** Run a scripted scratch pattern (baby, chirp, flare...). */
+    fun scratchScript(s: ScratchEngine.Script) {
+        if (!scratching) return
+        scratch.gain = scratchGain()
+        scratch.startScript(s)
+    }
+
+    fun scratchScriptStop() {
+        if (scratching) scratch.stopScript()
+    }
+
+    /** Let go of the record: it spins back up and the player picks up from where it ended up. */
     fun scratchEnd() {
         if (!scratching) return
+        scratch.stopScript()
+        if (scratchWasPlaying) {
+            scratch.releaseTo(1.0 + tempoPercent / 100.0)
+            val r = Runnable { finishScratchNow() }
+            finishScratch = r
+            handler.postDelayed(r, 60L)
+        } else {
+            finishScratchNow()
+        }
+    }
+
+    private fun finishScratchNow() {
+        finishScratch = null
         val p = scratch.end()
         scratching = false
-        seekTo(p.toLong())
-        if (scratchWasPlaying) player.play()
+        if (scratchWasPlaying) {
+            seekTo((p + SEEK_LATENCY_MS).toLong())
+            player.play()
+        } else {
+            seekTo(p.toLong())
+        }
     }
 
     /** Jog wheel: pitch-bend while playing, fine search while paused. delta is signed. */

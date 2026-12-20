@@ -28,6 +28,9 @@ class WaveformView @JvmOverloads constructor(
     private fun dp(v: Float) = v * density
 
     var windowMs = 7000f
+
+    /** Makes the waveform taller than the normal 95% (clipped at the edges). */
+    var boost = 1f
     private val bg = Paint().apply { color = Color.parseColor("#10131B") }
     private val wave = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 2f }
     private val bass = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 2f }
@@ -59,7 +62,7 @@ class WaveformView @JvmOverloads constructor(
     private var dragPos = 0L
     private var lastSeek = 0L
 
-    private fun zoomHeight() = height - dp(10f)
+    private fun zoomHeight() = height - dp(if (boost > 1f) 18f else 10f)
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -99,8 +102,8 @@ class WaveformView @JvmOverloads constructor(
             val t = start + x / pxPerMs
             val idx = (t / 10f).toInt()
             if (t >= 0f && idx < peaks.size) {
-                val a = (peaks[idx].toInt() and 0xFF) / 255f * cy * 0.95f
-                val b = minOf(a, (lows[idx].toInt() and 0xFF) / 255f * cy * 0.95f)
+                val a = minOf(cy, (peaks[idx].toInt() and 0xFF) / 255f * cy * 0.95f * boost)
+                val b = minOf(a, (lows[idx].toInt() and 0xFF) / 255f * cy * 0.95f * boost)
                 waveBuf[nw++] = x
                 waveBuf[nw++] = cy - a
                 waveBuf[nw++] = x

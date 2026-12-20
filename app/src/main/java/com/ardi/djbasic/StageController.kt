@@ -29,6 +29,7 @@ class StageController(
         ui.stPlatter.accent = accent
         ui.stPlatter.label = letter
         ui.stLoad.setOnClickListener { onLoad() }
+        ui.stTitle.setOnClickListener { onLoad() }
         ui.stPlay.setOnClickListener { deck.playPressed(other()) }
         ui.stSync.setOnClickListener { onSync() }
         ui.stStart.setOnClickListener { deck.toStart() }
@@ -52,7 +53,12 @@ class StageController(
     fun setTheme(theme: Int) {
         val discs = theme == 2
         ui.stPlatter.visibility = if (discs) View.VISIBLE else View.GONE
+        // the waveform theme gives every pixel to the waveform; tap the title to load a song
+        ui.stButtons.visibility = if (discs) View.VISIBLE else View.GONE
         ui.stWave.windowMs = Prefs.zoomMs
+        ui.stWave.boost = if (discs) 1f else 1.3f
+        val pad = (ui.root.resources.displayMetrics.density * (if (discs) 6f else 3f)).toInt()
+        ui.root.setPadding(pad, pad, pad, pad)
     }
 
     fun refresh() {

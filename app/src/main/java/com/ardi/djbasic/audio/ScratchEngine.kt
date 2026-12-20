@@ -10,8 +10,12 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import java.nio.ByteOrder
+import android.os.SystemClock
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.min
+import kotlin.math.sin
 
 /**
  * Real scratching. The normal player cannot play backwards or follow a finger, so this keeps a short
@@ -25,6 +29,9 @@ class ScratchEngine(private val context: Context) {
     private var windowStartMs = 0.0
     private var windowEndMs = 0.0
     private var windowUri: Uri? = null
+    private var atStart = false
+    private var atEnd = false
+    private var lastTryMs = 0L
 
     @Volatile
     private var preparing = false
@@ -47,10 +54,12 @@ class ScratchEngine(private val context: Context) {
 
     val isPreparing: Boolean get() = preparing
 
-    /** True if the decoded window holds [ms] with a margin on both sides. */
+    /** True if the decoded window holds [ms] with a margin on both sides (no margin at the song's ends). */
     fun covers(uri: Uri, ms: Long): Boolean {
         if (windowUri != uri || pcm.isEmpty()) return false
-        return ms >= windowStartMs + 1000.0 && ms <= windowEndMs - 1000.0
+        val lo = if (atStart) windowStartMs - 1.0 else windowStartMs + 1000.0
+        val hi = if (atEnd) windowEndMs + 1.0 else windowEndMs - 1000.0
+        return ms >= lo && ms <= hi
     }
 
     fun invalidate() {
@@ -61,6 +70,11 @@ class ScratchEngine(private val context: Context) {
     /** Decode a window centred on [centerMs] in the background. */
     fun prepare(uri: Uri, centerMs: Long) {
         if (preparing) return
+        // never compete with the track analysis, and never retry in a tight loop
+        if (Analyzer.pending.get() > 0) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastTryMs < 2500L) return
+        lastTryMs = now
         preparing = true
         Thread {
             try {
@@ -182,6 +196,8 @@ class ScratchEngine(private val context: Context) {
                 windowStartMs = firstPtsUs / 1000.0
                 windowEndMs = windowStartMs + frames * 1000.0 / sr
                 windowUri = uri
+                atStart = windowStartMs < 60.0
+                atEnd = frames < maxFrames
                 pcm = out
             }
         } finally {
@@ -199,15 +215,50 @@ class ScratchEngine(private val context: Context) {
         }
     }
 
-    /** Start playing the window from [ms]. Call only when [covers] is true. */
-    fun begin(ms: Double) {
+    /** A scripted scratch pattern, evaluated sample by sample on the audio thread. */
+    class Script(
+        val baseMs: Double,
+        val periodMs: Double,
+        val ampMs: Double,
+        /** 0 = sine push-pull, 1 = forward stroke then snap back, 2 = backward stroke then snap forward */
+        val shape: Int,
+        /** 0 = always on, 1 = only the forward stroke is heard, 2 = only the backward stroke, 3 = chopped like a fader flick */
+        val gate: Int,
+    )
+
+    @Volatile
+    private var script: Script? = null
+
+    @Volatile
+    private var releaseSpeed = Double.NaN
+
+    @Volatile
+    private var velEst = 0.0
+
+    @Volatile
+    private var lastTouchNs = 0L
+
+    @Volatile
+    private var lastTargetFrames = 0.0
+
+    @Volatile
+    private var startSpeed = 0.0
+
+    /** Start playing the window from [ms]. [speed] is how fast the record was turning (1.0 = normal). */
+    fun begin(ms: Double, speed: Double) {
         if (running) return
         val data = pcm
         val sr = rate
         if (data.isEmpty()) return
-        val startFrame = ((ms - windowStartMs) * sr / 1000.0).coerceIn(0.0, (data.size / 2 - 2).toDouble())
+        val startFrame = ((ms - windowStartMs) * sr / 1000.0).coerceIn(2.0, (data.size / 2 - 4).toDouble())
         posFrames = startFrame
         targetFrames = startFrame
+        lastTargetFrames = startFrame
+        velEst = 0.0
+        lastTouchNs = 0L
+        releaseSpeed = Double.NaN
+        script = null
+        startSpeed = speed
 
         val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
         val t = AudioTrack.Builder()
@@ -224,7 +275,7 @@ class ScratchEngine(private val context: Context) {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build(),
             )
-            .setBufferSizeInBytes(maxOf(minBuf, 2048 * 4))
+            .setBufferSizeInBytes(maxOf(minBuf, CHUNK * 4 * 4))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
@@ -242,37 +293,94 @@ class ScratchEngine(private val context: Context) {
         }
     }
 
+    private fun cubic(d: ShortArray, ip: Int, f: Float, ch: Int): Float {
+        val y0 = d[(ip - 1) * 2 + ch].toFloat()
+        val y1 = d[ip * 2 + ch].toFloat()
+        val y2 = d[(ip + 1) * 2 + ch].toFloat()
+        val y3 = d[(ip + 2) * 2 + ch].toFloat()
+        val c1 = 0.5f * (y2 - y0)
+        val c2 = y0 - 2.5f * y1 + 2f * y2 - 0.5f * y3
+        val c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2)
+        return ((c3 * f + c2) * f + c1) * f + y1
+    }
+
     private fun render(t: AudioTrack, data: ShortArray, sr: Int) {
         val frames = data.size / 2
-        val chunk = 256
-        val buf = ShortArray(chunk * 2)
-        val k = 1.0 / (0.022 * sr)
-        var v = 0.0
-        var amp = 0f
+        val maxP = (frames - 4).toDouble()
+        val buf = ShortArray(CHUNK * 2)
+        val aVel = 1.0 - exp(-1.0 / (0.005 * sr))
+        val aAmp = 1.0 - exp(-1.0 / (0.004 * sr))
+        val aScr = 1.0 - exp(-1.0 / (0.0025 * sr))
+        val corrK = 1.0 / (0.15 * sr)
         var p = posFrames
+        var vS = startSpeed // source frames per output frame (1.0 = normal speed)
+        var amp = if (abs(vS) > 0.15) 1.0 else 0.0
+        var gateS = 1.0
+        var scriptT = 0.0
+        var lastScript: Script? = null
         while (running) {
-            val target = targetFrames.coerceIn(0.0, (frames - 2).toDouble())
+            val nowNs = System.nanoTime()
+            val touchAge = if (lastTouchNs == 0L) 9.0 else (nowNs - lastTouchNs) / 1e9
+            val target = targetFrames
             val g = gain
-            for (i in 0 until chunk) {
-                val desired = (target - p) * k
-                v += (desired - v) * 0.03
-                p += v
-                if (p < 0.0) {
-                    p = 0.0
-                    v = 0.0
+            val sc = script
+            if (sc !== lastScript) {
+                lastScript = sc
+                scriptT = 0.0
+            }
+            val rel = releaseSpeed
+            val relOn = !rel.isNaN()
+            val vEst = velEst / sr
+            val perFrames = if (sc != null) sc.periodMs * sr / 1000.0 else 1.0
+            val ampFrames = if (sc != null) sc.ampMs * sr / 1000.0 else 0.0
+            val baseFrames = if (sc != null) (sc.baseMs - windowStartMs) * sr / 1000.0 else 0.0
+            for (i in 0 until CHUNK) {
+                val prev = p
+                var chop = true
+                if (sc != null) {
+                    val ph = scriptT / perFrames
+                    val fr = ph - floor(ph)
+                    val x = when (sc.shape) {
+                        0 -> sin(2.0 * Math.PI * fr)
+                        1 -> fr
+                        else -> -fr
+                    }
+                    scriptT += 1.0
+                    p += (baseFrames + ampFrames * x - p) * aScr
+                    vS = p - prev
+                    if (sc.gate == 3) chop = floor(ph * 4.0).toInt() % 2 == 0
+                } else {
+                    val vCmd = when {
+                        relOn -> rel
+                        touchAge > 0.04 -> 0.0
+                        else -> vEst
+                    }
+                    vS += (vCmd - vS) * aVel
+                    val corr = if (!relOn && touchAge < 0.25) (target - p) * corrK else 0.0
+                    p += vS + corr
                 }
-                if (p > frames - 2) {
-                    p = (frames - 2).toDouble()
-                    v = 0.0
+                if (p < 2.0) {
+                    p = 2.0
+                    vS = 0.0
+                } else if (p > maxP) {
+                    p = maxP
+                    vS = 0.0
                 }
-                val a = min(1f, abs(v).toFloat() * 6f)
-                amp += (a - amp) * 0.01f
+                val gateT = when (sc?.gate ?: 0) {
+                    1 -> if (vS > 0.03) 1.0 else 0.0
+                    2 -> if (vS < -0.03) 1.0 else 0.0
+                    3 -> if (chop) 1.0 else 0.0
+                    else -> 1.0
+                }
+                gateS += (gateT - gateS) * aAmp
+                // a record that is held makes no sound; below walking speed it fades out
+                val ampT = min(1.0, abs(vS) / 0.12)
+                amp += (ampT - amp) * aAmp
                 val ip = p.toInt()
-                val fr = (p - ip).toFloat()
-                val l = data[ip * 2] * (1f - fr) + data[ip * 2 + 2] * fr
-                val r = data[ip * 2 + 1] * (1f - fr) + data[ip * 2 + 3] * fr
-                buf[i * 2] = (l * amp * g).toInt().coerceIn(-32768, 32767).toShort()
-                buf[i * 2 + 1] = (r * amp * g).toInt().coerceIn(-32768, 32767).toShort()
+                val f = (p - ip).toFloat()
+                val a = (amp * gateS * g).toFloat()
+                buf[i * 2] = (cubic(data, ip, f, 0) * a).toInt().coerceIn(-32768, 32767).toShort()
+                buf[i * 2 + 1] = (cubic(data, ip, f, 1) * a).toInt().coerceIn(-32768, 32767).toShort()
             }
             posFrames = p
             t.write(buf, 0, buf.size)
@@ -282,9 +390,50 @@ class ScratchEngine(private val context: Context) {
     /** Where the record is right now, in song milliseconds. */
     fun currentMs(): Double = windowStartMs + posFrames * 1000.0 / rate
 
-    /** Position the finger / script wants, in song milliseconds. */
+    /** Position the finger wants, in song milliseconds. Call on every touch move. */
     fun setTarget(ms: Double) {
-        targetFrames = (ms - windowStartMs) * rate / 1000.0
+        val tf = (ms - windowStartMs) * rate / 1000.0
+        val now = System.nanoTime()
+        val last = lastTouchNs
+        if (last != 0L) {
+            val dt = (now - last) / 1e9
+            if (dt >= 0.002) {
+                val inst = ((tf - lastTargetFrames) / dt).coerceIn(-10.0 * rate, 10.0 * rate)
+                velEst = if (dt > 0.1) inst * 0.5 else velEst * 0.4 + inst * 0.6
+                lastTargetFrames = tf
+                lastTouchNs = now
+            }
+        } else {
+            lastTargetFrames = tf
+            lastTouchNs = now
+        }
+        targetFrames = tf
+        releaseSpeed = Double.NaN
+        script = null
+    }
+
+    /** Hold the record still (finger down, not moving). */
+    fun hold() {
+        script = null
+        releaseSpeed = Double.NaN
+        velEst = 0.0
+        lastTouchNs = 0L
+        targetFrames = posFrames
+    }
+
+    fun startScript(s: Script) {
+        releaseSpeed = Double.NaN
+        script = s
+    }
+
+    fun stopScript() {
+        script = null
+    }
+
+    /** Let the record go: it speeds back up to [speed] by itself. */
+    fun releaseTo(speed: Double) {
+        script = null
+        releaseSpeed = speed
     }
 
     /** Stop and return where the record ended up, in song milliseconds. */
@@ -307,11 +456,17 @@ class ScratchEngine(private val context: Context) {
             // ignore
         }
         track = null
+        script = null
+        releaseSpeed = Double.NaN
         return windowStartMs + posFrames * 1000.0 / rate
     }
 
     fun release() {
         if (running) end()
         invalidate()
+    }
+
+    private companion object {
+        const val CHUNK = 128
     }
 }
